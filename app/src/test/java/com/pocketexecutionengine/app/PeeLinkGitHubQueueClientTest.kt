@@ -1,0 +1,211 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.Instant
+
+class PeeLinkGitHubQueueClientTest {
+    private class FakeLedger : PeeLinkTaskLedger {
+        val keys = mutableSetOf<String>()
+        override fun contains(idempotencyKey: String) = idempotencyKey in keys
+        override fun record(idempotencyKey: String) { keys += idempotencyKey }
+    }
+
+    private class FakeTransport(
+        private val handler: (String, String, String?) -> GitHubHttpResponse
+    ) : GitHubHttpTransport {
+        val calls = mutableListOf<Triple<String, String, String?>>()
+        override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+            calls += Triple(method, path, body)
+            return handler(method, path, body)
+        }
+    }
+
+    private val now = Instant.parse("2026-12-11T12:00:00Z")
+
+    private fun task(
+        id: String = "task-00000001",
+        key: String = "idem-00000001",
+        expiry: Instant = now.plusSeconds(600)
+    ) = PeeLinkTask(
+        protocolVersion = "1.0",
+        taskId = id,
+        idempotencyKey = key,
+        createdAt = now.minusSeconds(30),
+        expiresAt = expiry,
+        operationType = "run_python",
+        projectReference = JSONObject().put("workspace", "default"),
+        inputManifest = JSONObject(),
+        executionSteps = org.json.JSONArray(),
+        requestedTests = org.json.JSONArray(),
+        outputRequirements = JSONObject(),
+        permissionManifest = JSONObject(),
+        retryPolicy = JSONObject()
+    )
+
+    private fun result(id: String = "task-00000001") = PeeLinkResult(
+        taskId = id,
+        status = PeeLinkStatus.COMPLETED,
+        startedAt = now,
+        completedAt = now.plusSeconds(2),
+        executionDurationMs = 2000,
+        exitCode = 0,
+        structuredLogs = org.json.JSONArray(),
+        errors = org.json.JSONArray(),
+        testResults = org.json.JSONArray(),
+        changedFiles = org.json.JSONArray(),
+        artifactManifest = org.json.JSONArray(),
+        retryable = false
+    )
+
+    private fun contentResponse(value: String, sha: String = "blob-sha") =
+        GitHubHttpResponse(200, JSONObject()
+            .put("encoding", "base64")
+            .put("content", Base64Wire.encode(value.toByteArray(Charsets.UTF_8)))
+            .put("sha", sha)
+            .toString())
+
+    @Test
+    fun listsAndValidatesInboxTasks() {
+        val expected = task()
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                method == "GET" && path.contains("/inbox?") ->
+                    GitHubHttpResponse(200, """[{"type":"file","name":"task-00000001.json"}]""")
+                method == "GET" && path.contains("/inbox/task-00000001.json?") ->
+                    contentResponse(expected.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val tasks = client.listInboxTasks()
+
+        assertEquals(1, tasks.size)
+        assertEquals(expected.taskId, tasks.single().taskId)
+        assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
+    }
+
+    @Test
+    fun rejectsExpiredInboxTasks() {
+        val expired = task(expiry = now.minusSeconds(1))
+        val transport = FakeTransport { method, path, _ ->
+            if (path.contains("/inbox?")) {
+                GitHubHttpResponse(200, """[{"type":"file","name":"task-00000001.json"}]""")
+            } else {
+                contentResponse(expired.toJson().toString())
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        try {
+            client.listInboxTasks()
+            fail("Expired task must be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("expired"))
+        }
+    }
+
+    @Test
+    fun createsClaimMarkerAndPersistsIdempotencyKey() {
+        val ledger = FakeLedger()
+        val transport = FakeTransport { method, path, body ->
+            assertEquals("PUT", method)
+            assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
+            val envelope = JSONObject(body!!)
+            assertEquals("device-0000001", envelope.getString("claimed_by"))
+            assertEquals("task-00000001", envelope.getString("task_id"))
+            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(PeeLinkClaimOutcome.CLAIMED, client.claimTask(task(), "device-0000001"))
+        assertTrue(ledger.contains("idem-00000001"))
+        assertEquals(PeeLinkClaimOutcome.ALREADY_PROCESSED, client.claimTask(task(), "device-0000001"))
+        assertEquals(1, transport.calls.size)
+    }
+
+    @Test
+    fun recognizesClaimAlreadyOwnedByThisDeviceAfterRestart() {
+        val ledger = FakeLedger()
+        val envelope = JSONObject()
+            .put("claimed_by", "device-0000001")
+            .put("task_id", "task-00000001")
+        val transport = FakeTransport { method, path, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(
+            PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE,
+            client.claimTask(task(), "device-0000001")
+        )
+        assertTrue(ledger.contains("idem-00000001"))
+    }
+
+    @Test
+    fun doesNotTakeClaimOwnedByAnotherDevice() {
+        val ledger = FakeLedger()
+        val envelope = JSONObject().put("claimed_by", "device-other-001")
+        val transport = FakeTransport { method, _, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(
+            PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
+            client.claimTask(task(), "device-0000001")
+        )
+        assertFalse(ledger.contains("idem-00000001"))
+    }
+
+    @Test
+    fun publishesNewResultToResultsDirectory() {
+        val transport = FakeTransport { method, path, body ->
+            when {
+                method == "GET" -> GitHubHttpResponse(404, "not found")
+                method == "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    val decoded = String(Base64Wire.decode(payload.getString("content")), Charsets.UTF_8)
+                    assertEquals("completed", JSONObject(decoded).getString("status"))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"result-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+
+        assertEquals("result-commit", client.publishResult(result()))
+    }
+
+    @Test
+    fun updatesExistingResultUsingCurrentBlobSha() {
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> contentResponse(result().toJson().toString(), "existing-blob")
+                "PUT" -> {
+                    assertEquals("existing-blob", JSONObject(body!!).getString("sha"))
+                    GitHubHttpResponse(200, """{"commit":{"sha":"updated-result"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+
+        assertEquals("updated-result", client.publishResult(result()))
+    }
+
+    @Test
+    fun base64WireRoundTripsUtf8AndPaddingCases() {
+        listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
+            assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
+        }
+    }
+}
