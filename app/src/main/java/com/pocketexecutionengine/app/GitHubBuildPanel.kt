@@ -122,7 +122,7 @@ fun GitHubBuildPanel(
         ) {
             Text("Repository and build worker", style = MaterialTheme.typography.titleMedium)
             Text(
-                "GitHub is used to select a repository revision and request builds. The current build uses files already committed to that branch; local workspace synchronization is not implemented yet.",
+                "GitHub is used to select a repository revision and request builds. Sync the local workspace to the selected branch before dispatching if the build should include uncommitted PEE changes.",
                 style = MaterialTheme.typography.bodySmall
             )
             Button(
