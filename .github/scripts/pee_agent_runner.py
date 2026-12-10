@@ -4,11 +4,10 @@ Supported operations are deliberately allowlisted. No shell command is accepted.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 from pathlib import Path
-import runpy
+import subprocess
 import sys
 import time
 import traceback
@@ -55,30 +54,50 @@ def main() -> int:
         if target.stat().st_size > 1_000_000:
             raise ValueError("Script exceeds 1 MB limit")
 
-        stdout_path = RESULTS / "stdout.txt"
-        stderr_path = RESULTS / "stderr.txt"
-        RESULTS.mkdir(parents=True, exist_ok=True)
-        started_exec = time.time()
-        # The runner has a hard job timeout. This process-level timeout is
-        # enforced by the workflow's 5-minute job limit as a final guard.
-        with stdout_path.open("w", encoding="utf-8") as out, stderr_path.open("w", encoding="utf-8") as err:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                runpy.run_path(str(target), run_name="__main__")
-        stdout = stdout_path.read_text(encoding="utf-8")[:MAX_OUTPUT]
-        stderr = stderr_path.read_text(encoding="utf-8")[:MAX_OUTPUT]
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-I", str(target)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=MAX_RUNTIME_SECONDS,
+                check=False,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            stdout = completed.stdout
+            stderr = completed.stderr
+            exit_code = completed.returncode
+            status = "success" if exit_code == 0 else "error"
+        except subprocess.TimeoutExpired as exc:
+            stdout = (exc.stdout or "")
+            stderr = (exc.stderr or "") + (
+                f"\nExecution timed out after {MAX_RUNTIME_SECONDS} seconds."
+            )
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            exit_code = 124
+            status = "timeout"
+
         payload = {
             **metadata,
             "request_id": request.get("request_id"),
             "operation": operation,
-            "status": "success",
-            "exit_code": 0,
-            "duration_seconds": round(time.time() - started_exec, 3),
-            "stdout": stdout,
-            "stderr": stderr,
-            "truncated": len(stdout) >= MAX_OUTPUT or len(stderr) >= MAX_OUTPUT,
+            "status": status,
+            "exit_code": exit_code,
+            "duration_seconds": round(time.time() - started, 3),
+            "stdout": stdout[:MAX_OUTPUT],
+            "stderr": stderr[:MAX_OUTPUT],
+            "truncated": len(stdout) > MAX_OUTPUT or len(stderr) > MAX_OUTPUT,
         }
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        (RESULTS / "stdout.txt").write_text(stdout[:MAX_OUTPUT], encoding="utf-8")
+        (RESULTS / "stderr.txt").write_text(stderr[:MAX_OUTPUT], encoding="utf-8")
         write_result(payload)
-        return 0
+        return 0 if status == "success" else 1
     except BaseException as exc:
         payload = {
             **metadata,
