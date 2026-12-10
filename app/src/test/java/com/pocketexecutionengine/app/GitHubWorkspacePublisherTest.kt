@@ -57,6 +57,11 @@ class GitHubWorkspacePublisherTest {
 
         val blobCalls = transport.calls.filter { it.second.endsWith("/git/blobs") }
         assertEquals(2, blobCalls.size)
+        val firstBlob = JSONObject(blobCalls.first().third!!)
+        assertEquals(
+            "print('hello')",
+            String(java.util.Base64.getDecoder().decode(firstBlob.getString("content")), Charsets.UTF_8)
+        )
         val treeCall = transport.calls.first { it.second.endsWith("/git/trees") }
         val treePayload = JSONObject(treeCall.third!!)
         assertEquals("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", treePayload.getString("base_tree"))
