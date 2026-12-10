@@ -61,7 +61,7 @@ fun GitHubBuildPanel(
         ) {
             Text("Repository and build worker", style = MaterialTheme.typography.titleMedium)
             Text(
-                "GitHub is used only to synchronize source and request builds. Code execution remains on the selected execution device.",
+                "GitHub is used to select a repository revision and request builds. The current build uses files already committed to that branch; local workspace synchronization is not implemented yet.",
                 style = MaterialTheme.typography.bodySmall
             )
             Button(
