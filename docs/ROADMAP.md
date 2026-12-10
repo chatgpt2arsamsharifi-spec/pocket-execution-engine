@@ -5,42 +5,42 @@
 - [x] Establish product boundary and initial architecture
 - [x] Select an embedded Python proof-of-concept candidate
 - [x] Create the first native Android scaffold and CI workflow
-- [ ] Pass the first CI build and automated tests
+- [ ] Pass CI build and automated tests
 
-## Phase 1: Runtime proof of concept
-- [ ] Launch the app on Android
-- [ ] Initialize embedded Python
-- [ ] Execute a simple script
-- [ ] Capture stdout and stderr
-- [ ] Surface syntax/runtime errors
-- [ ] Verify execution isolation, cancellation, and app lifecycle behavior
+## Phase 1: Prove local Python execution
+- [ ] Build and install the app
+- [ ] Initialize embedded Python reliably
+- [ ] Execute basic scripts and expressions
+- [ ] Capture stdout and stderr separately
+- [ ] Display syntax and runtime errors clearly
+- [ ] Verify persistent interpreter behavior across runs
+- [ ] Verify app backgrounding, foregrounding, and process recreation
 - [ ] Record tested Android versions and ABIs
 
-## Phase 2: Usable local execution environment
-- [ ] Workspace and project creation
-- [ ] File browser and editor improvements
-- [ ] Run controls and execution-state handling
-- [ ] Console with clear output states
+## Phase 2: Core Python workspace
+- [ ] Create, open, rename, and delete projects
+- [ ] File browser with folders and common file operations
+- [ ] Editor with line numbers, indentation, and basic syntax highlighting
+- [ ] Run controls and explicit execution states
+- [ ] Console with stdout/stderr distinction and clear/copy actions
+- [ ] Save and restore editor contents
 - [ ] Import/export through Android document picker
-- [ ] Reliable persistence of projects and editor state
 
-## Phase 3: AI-assisted analysis
-- [ ] Define provider-neutral AI interface and capability model
-- [ ] Add secure provider configuration and credential handling
-- [ ] Integrate official OpenAI API
-- [ ] Integrate official DeepSeek API
-- [ ] Integrate official xAI/Grok API
-- [ ] Add model selection, request status, error handling, and usage visibility
-- [ ] Add user-controlled sharing of code, files, console output, and datasets
-- [ ] Add analysis workflows for Python code and tabular data
-- [ ] Keep local execution fully usable when remote providers are unavailable
+## Phase 3: Runtime capabilities
+- [ ] Working-directory and relative-file support
+- [ ] Multi-file Python projects and imports
+- [ ] Interactive input (stdin) bridge
+- [ ] Safe execution interruption and timeout behavior
+- [ ] Dependency/package installation strategy
+- [ ] Common Python standard-library compatibility checks
+- [ ] Optional data-analysis library compatibility assessment
 
-## Phase 4: Reliability and developer experience
-- [ ] Runtime, storage, and provider contract tests
-- [ ] Error reporting and crash handling
-- [ ] Dependency/package strategy
-- [ ] Performance, network, and app-size review
-- [ ] Accessibility and localization
+## Phase 4: Product quality
+- [ ] Runtime, storage, and editor tests
+- [ ] Error reporting and crash recovery
+- [ ] Performance, memory, startup-time, and APK-size review
+- [ ] Accessibility and Persian/English localization
+- [ ] UI polish and responsive layouts
 - [ ] Privacy and security review
 
 ## Phase 5: Release preparation
@@ -51,4 +51,4 @@
 
 ## Milestone rule
 
-A task is complete only when its code is committed and the relevant checks have passed. Features that require physical-device validation remain explicitly marked as unverified until tested on hardware. Remote AI analysis must never be presented as local Python execution, and no user data is sent to a provider without a clear user action.
+A task is complete only when its code is committed and relevant checks have passed. Features requiring physical-device validation remain explicitly unverified until tested on hardware. External coding assistants are development aids only; the app must run locally without them.
