@@ -61,7 +61,7 @@ data class GitHubArtifact(
 
 data class GitHubRepository(
     val fullName: String,
-    val private: Boolean,
+    val isPrivate: Boolean,
     val defaultBranch: String
 )
 
@@ -98,7 +98,7 @@ class GitHubActionsClient(
             ) return@mapNotNull null
             GitHubRepository(
                 fullName = fullName,
-                private = item.optBoolean("private"),
+                isPrivate = item.optBoolean("private"),
                 defaultBranch = defaultBranch
             )
         }
