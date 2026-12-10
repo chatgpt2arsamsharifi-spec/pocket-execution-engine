@@ -166,10 +166,10 @@ fun GitHubBuildPanel(
                                 }
                                 buildStatus = "Accepted. Request ID: ${receipt.requestId}. Finding workflow run…"
                                 var run: GitHubWorkflowRun? = null
-                                repeat(12) {
+                                for (attempt in 0 until 12) {
                                     run = withContext(Dispatchers.IO) { api.findDispatchedRun(receipt) }
-                                    if (run != null) return@repeat
-                                    delay(2500)
+                                    if (run != null) break
+                                    if (attempt < 11) delay(2500)
                                 }
                                 val matched = run ?: throw IllegalStateException(
                                     "GitHub accepted the dispatch, but the matching run was not visible yet. Request ID: ${receipt.requestId}"
