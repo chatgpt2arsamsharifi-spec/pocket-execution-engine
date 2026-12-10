@@ -31,7 +31,7 @@ class WorkspaceRuntimeTests(unittest.TestCase):
             write_file("../outside.txt", "nope")
 
     def test_persistent_execution_namespace(self):
-        self.assertIn("41", run_code("answer = 41"))
+        self.assertEqual(run_code("answer = 41"), "(no output)")
         self.assertIn("42", run_code("print(answer + 1)"))
 
 
