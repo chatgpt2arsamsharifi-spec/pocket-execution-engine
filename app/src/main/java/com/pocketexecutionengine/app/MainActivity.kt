@@ -66,7 +66,8 @@ private fun ExecutionScreen() {
     var runtimeReady by remember { mutableStateOf(false) }
     var workspacePath by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf(false) }
-    var pendingArchive by remember { mutableStateOf<File?>(null) }\n    var importing by remember { mutableStateOf(false) }
+    var pendingArchive by remember { mutableStateOf<File?>(null) }
+    var importing by remember { mutableStateOf(false) }
 
     val saveArchiveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
