@@ -272,6 +272,37 @@ fun GitHubBuildPanel(
                                     }
                                     buildStatus = "Run #${finished.id}: ${finished.conclusion ?: "completed"}\n$details\n${finished.htmlUrl}"
                                     onStatus(buildStatus)
+                                    if (finished.conclusion == "success") {
+                                        val artifact = withContext(Dispatchers.IO) {
+                                            api.getRunArtifacts(repository.fullName, finished.id)
+                                                .firstOrNull {
+                                                    it.name == "pocket-execution-engine-debug" && !it.expired
+                                                }
+                                        }
+                                        if (artifact == null) {
+                                            buildStatus += "\nNo downloadable debug APK artifact was found for this run."
+                                        } else {
+                                            buildStatus += "\nDownloading APK artifact…"
+                                            onStatus(buildStatus)
+                                            val provider = GitHubAccessTokenProvider(
+                                                clientIdProvider = { clientId },
+                                                credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                            )
+                                            val downloaded = withContext(Dispatchers.IO) {
+                                                GitHubArtifactDownloader({ provider() }).downloadAndExtract(
+                                                    repository.fullName,
+                                                    artifact.id,
+                                                    File(App.instance.filesDir, "pee-workspace/build-artifacts")
+                                                )
+                                            }
+                                            val apkPaths = downloaded.apkFiles.joinToString("\n") { it.absolutePath }
+                                            buildStatus += "\nAPK saved locally:\n$apkPaths"
+                                            if (downloaded.metadataFiles.isNotEmpty()) {
+                                                buildStatus += "\nBuild metadata: ${downloaded.metadataFiles.first().absolutePath}"
+                                            }
+                                        }
+                                    }
+                                    onStatus(buildStatus)
                                 } else {
                                     buildStatus = "Run #${finished.id} is still active after 30 minutes. Monitoring stopped; GitHub continues independently."
                                 }
