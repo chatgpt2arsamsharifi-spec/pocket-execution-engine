@@ -62,7 +62,25 @@ Kotlin support is a first-class project requirement because the primary target p
 - [ ] Add explicit capability detection: Kotlin/JVM compile, Android Gradle build, device install, and app launch are separate capabilities.
 - [ ] Test against a real Kotlin Android sample project.
 
-## Phase 6: Development workflow capabilities
+## Phase 6: GitHub build-worker integration
+- [x] Select GitHub Actions as the Android build worker instead of installing the Android SDK on the phone.
+- [x] Add fixed workflow-dispatch operations: APK build, tests, or both.
+- [x] Upload APK and build metadata as a workflow artifact.
+- [ ] Add user-authorized GitHub connection in PEE.
+- [ ] Add repository and branch selection.
+- [ ] Sync the selected PEE workspace to the selected repository without silently uploading unrelated files.
+- [ ] Trigger the fixed workflow operation and associate it with the exact commit.
+- [ ] Poll run status and expose bounded logs/errors.
+- [ ] Download APK and test-report artifacts into the PEE workspace.
+- [ ] Verify the complete build/download cycle on a physical Android device.
+
+## Phase 7: ChatGPT-callable tool integration
+- [ ] Re-check official ChatGPT custom-tool/MCP availability for the user's account.
+- [ ] If supported, expose only the typed PEE workspace and execution tools through a secure MCP transport.
+- [ ] If unsupported, do not add a cloud relay as dead infrastructure; keep GitHub-backed execution usable independently.
+- [ ] Verify an actual multi-step ChatGPT-to-PEE tool-call loop before calling the integration complete.
+
+## Phase 8: Development workflow capabilities
 - [ ] Multi-file Python projects and imports.
 - [ ] Test runner integration.
 - [ ] Git-aware project status and diff inspection.
