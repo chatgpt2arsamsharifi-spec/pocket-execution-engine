@@ -54,3 +54,19 @@ Artifact download and extraction, local Kotlin project inspection, repository di
 - Do not silently upload the workspace.
 - Tie every downloaded artifact to the selected workflow run and commit.
 - Treat logs and artifacts as untrusted project data.
+
+
+## PEE Link protocol foundation (v1)
+
+The first transport-neutral protocol contract is now defined independently of the GitHub Actions build-worker API.
+
+- Task model: `app/src/main/java/com/pocketexecutionengine/app/PeeLinkProtocol.kt`
+- Task JSON Schema: `protocol/peelink/v1/task.schema.json`
+- Result JSON Schema: `protocol/peelink/v1/result.schema.json`
+- JVM validation/serialization tests: `app/src/test/java/com/pocketexecutionengine/app/PeeLinkProtocolTest.kt`
+
+Both Task and Result carry `protocol_version: "1.0"`. Tasks include identity/idempotency keys, creation/expiry timestamps, operation type, project/input manifests, ordered execution steps, requested tests, output requirements, permissions, and retry policy. Results include lifecycle status, timing, exit code, structured logs, errors, test results, changed files, artifact manifest, and retryability.
+
+The Kotlin parser rejects unsupported protocol versions, malformed identifiers and operation names, invalid time windows, excessive step/test counts, invalid lifecycle timestamps, and completed results without a completion timestamp. Parsing is not authorization: the future Bridge must separately enforce expiry, idempotency, workspace boundaries, permission grants, file hashes/sizes, and approval requirements before any operation is dispatched.
+
+This commit establishes the wire contract only. It does not yet poll GitHub inboxes, claim tasks, execute Task steps, or publish Results. Those are subsequent Bridge phases. The protocol is designed to represent Python and Kotlin/Android work without treating either language as a special transport.
