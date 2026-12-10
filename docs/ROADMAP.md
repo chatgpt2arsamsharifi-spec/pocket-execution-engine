@@ -7,17 +7,17 @@ PEE is an internal development tool for the owner's software projects. The goal 
 - [x] Establish Android-native architecture.
 - [x] Select an embedded Python proof-of-concept candidate.
 - [x] Create the first Android scaffold and CI workflow.
-- [ ] Fix the current unit-test compilation failure.
+- [x] Enable BuildConfig generation to fix the unit-test compilation failure.
 - [ ] Pass CI build and automated tests.
 - [ ] Keep PR #2 unmerged until its checks pass.
 
 ## Phase 1: Prove local Python execution
 - [ ] Build and install the app.
-- [ ] Initialize embedded Python reliably.
-- [ ] Execute basic scripts and expressions.
+- [x] Initialize embedded Python from the Android app (device verification pending).
+- [x] Execute basic scripts and expressions (device verification pending).
 - [ ] Capture stdout and stderr separately.
 - [ ] Return structured syntax/runtime errors.
-- [ ] Verify persistent interpreter behavior across runs.
+- [x] Add persistent interpreter behavior and host-side tests (Android verification pending).
 - [ ] Verify backgrounding, foregrounding, and process recreation.
 - [ ] Record tested Android versions, ABIs, and APK size.
 
@@ -27,7 +27,7 @@ PEE is an internal development tool for the owner's software projects. The goal 
 - [ ] Create folders and files.
 - [ ] Save and restore project files.
 - [ ] Import/export through Android document picker.
-- [ ] Enforce workspace path boundaries and path-traversal tests.
+- [x] Enforce workspace path boundaries and add path-traversal tests (device validation pending).
 - [ ] Add project snapshots or recovery checkpoints before bulk edits.
 
 ## Phase 3: ChatGPT account feasibility
