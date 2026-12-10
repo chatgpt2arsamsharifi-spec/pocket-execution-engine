@@ -20,6 +20,8 @@ The user should not need to manually shuttle files and console output between th
 
 - Native Android app built with Kotlin and Jetpack Compose.
 - Embedded Python runtime, with no Termux dependency.
+- First-class Kotlin/Android development target: Kotlin source, Kotlin scripts, Gradle Kotlin DSL, and Android project workspaces.
+- Kotlin compilation and full Android Gradle builds are separate toolchain capabilities under active feasibility work; source editing does not imply code execution or APK build support.
 - App-private workspace with explicit import/export through Android's document picker.
 - A local tool host that validates model-requested operations and executes them on-device.
 - ChatGPT is the only intended model provider for the initial implementation.
@@ -46,6 +48,8 @@ The current scaffold uses Kotlin, Jetpack Compose, and Chaquopy 17.2.0 with Pyth
 - [ADR 0001: Embedded Python runtime](docs/decisions/0001-embedded-python-runtime.md)
 - [ADR 0002: First Android slice](docs/decisions/0002-first-android-slice.md)
 - [ADR 0003: ChatGPT account connection and local tool host](docs/decisions/0003-chatgpt-local-tool-host.md)
+- [ADR 0004: Kotlin and Android build toolchain](docs/decisions/0004-kotlin-android-toolchain.md)
+- [Kotlin toolchain independent review brief](docs/reviews/kotlin-android-toolchain-review-brief.md)
 
 ## Principles
 
