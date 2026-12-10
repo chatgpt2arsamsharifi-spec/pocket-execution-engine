@@ -50,6 +50,8 @@ fun GitHubBuildPanel(
     var showBranches by remember { mutableStateOf(false) }
     var showSyncWarning by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
+    var inspectingKotlin by remember { mutableStateOf(false) }
+    var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
     var buildJob by remember { mutableStateOf<Job?>(null) }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
@@ -125,6 +127,42 @@ fun GitHubBuildPanel(
                 "GitHub is used to select a repository revision and request builds. Sync the local workspace to the selected branch before dispatching if the build should include uncommitted PEE changes.",
                 style = MaterialTheme.typography.bodySmall
             )
+            OutlinedButton(
+                onClick = {
+                    inspectingKotlin = true
+                    scope.launch {
+                        try {
+                            val report = withContext(Dispatchers.IO) {
+                                KotlinProjectInspector.inspect(File(App.instance.filesDir, "pee-workspace"))
+                            }
+                            kotlinReport = report
+                            buildStatus = buildString {
+                                append(if (report.isAndroidProject) "Android/Kotlin project detected" else if (report.isGradleProject) "Gradle/Kotlin project detected" else "Project inspected")
+                                append("\nKotlin source files: ${report.kotlinSourceFiles.size}")
+                                append("\nKotlin test files: ${report.kotlinTestFiles.size}")
+                                append("\nGradle Kotlin DSL files: ${report.gradleKotlinDslFiles.size}")
+                                append("\nSource lines: ${report.sourceLineCount}")
+                                report.diagnostics.take(5).forEach { append("\n• ").append(it) }
+                            }
+                            onStatus(buildStatus)
+                        } catch (error: Exception) {
+                            buildStatus = "Kotlin project inspection failed: ${error.message ?: error::class.java.simpleName}"
+                            onStatus(buildStatus)
+                        } finally {
+                            inspectingKotlin = false
+                        }
+                    }
+                },
+                enabled = !inspectingKotlin && !syncing && buildJob == null
+            ) { Text(if (inspectingKotlin) "Inspecting Kotlin project…" else "Inspect Kotlin / Android project") }
+            kotlinReport?.let { report ->
+                Text(
+                    "Local inspection: ${if (report.isAndroidProject) "Android" else if (report.isGradleProject) "Gradle" else "generic"} · " +
+                        "${report.kotlinSourceFiles.size} Kotlin sources · ${report.kotlinTestFiles.size} tests · " +
+                        "${report.gradleKotlinDslFiles.size} Gradle Kotlin DSL files",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             Button(
                 onClick = {
                     loading = true
