@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
+import java.util.UUID
 
 enum class BuildOperation(val wireValue: String) {
     BUILD_APK("build_apk"),
@@ -19,12 +20,14 @@ data class WorkflowDispatchReceipt(
     val acceptedAt: Instant,
     val repository: String,
     val branch: String,
-    val operation: BuildOperation
+    val operation: BuildOperation,
+    val requestId: String
 )
 
 data class GitHubWorkflowRun(
     val id: Long,
     val name: String,
+    val displayTitle: String,
     val status: String,
     val conclusion: String?,
     val headBranch: String,
@@ -82,14 +85,15 @@ class GitHubActionsClient(
 
         val payload = JSONObject()
             .put("ref", branch)
-            .put("inputs", JSONObject().put("operation", operation.wireValue))
+            .put("inputs", JSONObject().put("operation", operation.wireValue).put("request_id", UUID.randomUUID().toString()))
             .toString()
         val path = "/repos/${repository}/actions/workflows/${urlEncode(workflowFile)}/dispatches"
+        val requestId = JSONObject(payload).getJSONObject("inputs").getString("request_id")
         val response = transport.execute("POST", path, payload)
         if (response.statusCode != 204) {
             throw GitHubApiException(response.statusCode, response.body)
         }
-        return WorkflowDispatchReceipt(Instant.now(), repository, branch, operation)
+        return WorkflowDispatchReceipt(Instant.now(), repository, branch, operation, requestId)
     }
 
     /**
@@ -111,7 +115,7 @@ class GitHubActionsClient(
         }.filter {
             it.event == "workflow_dispatch" &&
                 it.headBranch == receipt.branch &&
-                !it.createdAt.isBefore(receipt.acceptedAt.minusSeconds(5))
+                it.displayTitle.contains(receipt.requestId)
         }
         return candidates.maxByOrNull { it.createdAt }
     }
@@ -183,6 +187,7 @@ class GitHubActionsClient(
         return GitHubWorkflowRun(
             id = id,
             name = item.optString("name"),
+            displayTitle = item.optString("display_title"),
             status = item.optString("status"),
             conclusion = item.optString("conclusion").takeUnless { it == "null" || it.isBlank() },
             headBranch = item.optString("head_branch"),
