@@ -39,7 +39,7 @@ object WorkspaceArchiveImporter {
             val kinds = HashMap<String, Boolean>()
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zip ->
                 var entryCount = 0
-            while (true) {
+                while (true) {
                     val entry = zip.nextEntry ?: break
                     entryCount += 1
                     require(entryCount <= maxFiles * 2 + 100) { "Archive contains too many entries" }
@@ -50,6 +50,11 @@ object WorkspaceArchiveImporter {
                     while (ancestor.isNotEmpty()) {
                         require(kinds[ancestor] != false) { "Archive path conflicts with file: $ancestor" }
                         ancestor = ancestor.substringBeforeLast('/', "")
+                    }
+                    if (!isDirectory) {
+                        require(kinds.keys.none { it.startsWith("$normalized/") }) {
+                            "Archive file conflicts with an existing child path: $normalized"
+                        }
                     }
                     if (!isDirectory) {
                         require(fileCount < maxFiles) { "Archive exceeds the $maxFiles-file limit" }
