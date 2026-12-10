@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.chaquo.python")
 }
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+    }
+}
+
 android {
     namespace = "com.pocketexecutionengine.app"
     compileSdk = 36
