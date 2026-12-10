@@ -107,9 +107,11 @@ data class PeeLinkResult(
     val testResults: JSONArray,
     val changedFiles: JSONArray,
     val artifactManifest: JSONArray,
-    val retryable: Boolean
+    val retryable: Boolean,
+    val protocolVersion: String = PeeLinkTask.CURRENT_VERSION
 ) {
     init {
+        require(protocolVersion == PeeLinkTask.CURRENT_VERSION) { "Unsupported PEE Link protocol version" }
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid task_id" }
         require(executionDurationMs == null || executionDurationMs >= 0) {
             "execution_duration_ms cannot be negative"
@@ -123,6 +125,7 @@ data class PeeLinkResult(
     }
 
     fun toJson(): JSONObject = JSONObject()
+        .put("protocol_version", protocolVersion)
         .put("task_id", taskId)
         .put("status", status.wireValue)
         .putNullable("started_at", startedAt?.toString())
@@ -140,6 +143,9 @@ data class PeeLinkResult(
         fun fromJson(json: JSONObject): PeeLinkResult {
             val started = json.optString("started_at").takeUnless { it.isBlank() || it == "null" }
             val completed = json.optString("completed_at").takeUnless { it.isBlank() || it == "null" }
+            require(json.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+                "Unsupported PEE Link protocol version"
+            }
             return PeeLinkResult(
                 taskId = json.getString("task_id"),
                 status = PeeLinkStatus.fromWire(json.getString("status")),
@@ -153,7 +159,8 @@ data class PeeLinkResult(
                 testResults = json.optJSONArray("test_results") ?: JSONArray(),
                 changedFiles = json.optJSONArray("changed_files") ?: JSONArray(),
                 artifactManifest = json.optJSONArray("artifact_manifest") ?: JSONArray(),
-                retryable = json.getBoolean("retryable")
+                retryable = json.getBoolean("retryable"),
+                protocolVersion = json.getString("protocol_version")
             )
         }
     }
