@@ -101,7 +101,7 @@ private fun ExecutionScreen() {
             onValueChange = { source = it },
             modifier = Modifier.fillMaxWidth().weight(1f),
             minLines = 8,
-            label = { Text("main.py") },
+            label = { Text(filePath.substringAfterLast("/")) },
             textStyle = MaterialTheme.typography.bodyMedium
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,7 +126,7 @@ private fun ExecutionScreen() {
             ) { Text(if (running) "Running…" else "Run Python") }
             OutlinedButton(
                 onClick = { output = "Kotlin source editing is supported. Kotlin compilation/execution is being added as a separate toolchain; it is not falsely routed through Python." },
-                enabled = runtimeReady && !running && filePath.endsWith(".kt", ignoreCase = true)
+                enabled = runtimeReady && !running && (filePath.endsWith(".kt", ignoreCase = true) || filePath.endsWith(".kts", ignoreCase = true))
             ) { Text("Kotlin status") }
             OutlinedButton(onClick = { source = "" }, enabled = !running) { Text("Clear") }
         }
