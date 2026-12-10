@@ -37,6 +37,7 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import java.io.FileInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -304,6 +305,8 @@ private fun ExecutionScreen() {
                                         githubAuthorization = null
                                         githubAuthStatus = "Device code expired. Start a new connection."
                                     }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
                                 } catch (error: Exception) {
                                     githubAuthorization = null
                                     githubAuthStatus = "GitHub connection failed: " +
