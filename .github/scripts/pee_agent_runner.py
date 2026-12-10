@@ -64,7 +64,7 @@ def main() -> int:
                 errors="replace",
                 timeout=MAX_RUNTIME_SECONDS,
                 check=False,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                env={\n                    key: os.environ[key]\n                    for key in ("PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR")\n                    if key in os.environ\n                } | {"CI": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"},
             )
             stdout = completed.stdout
             stderr = completed.stderr
