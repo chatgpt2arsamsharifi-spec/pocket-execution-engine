@@ -98,7 +98,7 @@ class GitHubActionsClient(
 
     /**
      * workflow_dispatch returns HTTP 204 without a run ID. This method finds
-     * the matching run created after the local dispatch timestamp.
+     * the run whose display title contains the unique request ID.
      */
     fun findDispatchedRun(
         receipt: WorkflowDispatchReceipt,
@@ -199,7 +199,11 @@ class GitHubActionsClient(
     }
 
     private fun validateRepository(repository: String) {
-        require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
+        val parts = repository.split('/')
+        require(parts.size == 2 && parts.all { part ->
+            part.isNotBlank() && part != "." && part != ".." &&
+                part.matches(Regex("[A-Za-z0-9_.-]+"))
+        }) {
             "Repository must use owner/name format"
         }
     }
