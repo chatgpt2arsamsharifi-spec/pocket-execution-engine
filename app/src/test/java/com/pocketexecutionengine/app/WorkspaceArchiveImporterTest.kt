@@ -71,7 +71,7 @@ class WorkspaceArchiveImporterTest {
         try {
             val root = File(parent, "workspace").apply { mkdirs() }
             val zip = File(parent, "duplicate.zip")
-            writeZip(zip, "a.txt" to "one", "a.txt" to "two")
+            writeZip(zip, "a/" to "", "a" to "two")
             try {
                 WorkspaceArchiveImporter.importZip(zip, root)
                 throw AssertionError("Expected duplicate path to be rejected")
