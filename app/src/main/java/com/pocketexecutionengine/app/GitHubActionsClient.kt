@@ -267,7 +267,7 @@ class GitHubActionsClient(
 class GitHubApiException(val statusCode: Int, responseBody: String) :
     IllegalStateException("GitHub API request failed (HTTP $statusCode): ${responseBody.take(500)}")
 
-private class UrlConnectionGitHubTransport(
+internal class UrlConnectionGitHubTransport(
     private val tokenProvider: () -> String
 ) : GitHubHttpTransport {
     override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
