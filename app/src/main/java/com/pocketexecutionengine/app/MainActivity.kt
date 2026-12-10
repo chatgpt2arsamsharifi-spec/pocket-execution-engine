@@ -66,7 +66,7 @@ private fun ExecutionScreen() {
     var runtimeReady by remember { mutableStateOf(false) }
     var workspacePath by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf(false) }
-    var pendingArchive by remember { mutableStateOf<File?>(null) }
+    var pendingArchive by remember { mutableStateOf<File?>(null) }\n    var importing by remember { mutableStateOf(false) }
 
     val saveArchiveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -96,7 +96,38 @@ private fun ExecutionScreen() {
         }
     }
 
-    LaunchedEffect(Unit) {
+
+    val importArchiveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            output = "Project import cancelled."
+        } else {
+            scope.launch {
+                importing = true
+                output = "Importing project archive…"
+                val temporary = File(context.cacheDir, "pee-import-${System.currentTimeMillis()}.zip")
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Could not open selected archive")
+                        input.use { source -> temporary.outputStream().use { sink -> source.copyTo(sink) } }
+                        WorkspaceArchiveImporter.importZip(
+                            temporary,
+                            File(App.instance.filesDir, "pee-workspace")
+                        )
+                    }
+                    output = "Project imported successfully.\\nFiles: ${result.fileCount}\\nExpanded size: ${result.uncompressedBytes} bytes"
+                } catch (error: Exception) {
+                    output = "Import failed: " + (error.message ?: error::class.java.simpleName)
+                } finally {
+                    temporary.delete()
+                    importing = false
+                }
+            }
+        }
+    }
+\n    LaunchedEffect(Unit) {
         try {
             workspacePath = withContext(Dispatchers.IO) {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(App.instance))
@@ -158,7 +189,7 @@ private fun ExecutionScreen() {
                         running = false
                     }
                 },
-                enabled = runtimeReady && !running && !exporting && filePath.endsWith(".py", ignoreCase = true)
+                enabled = runtimeReady && !running && !exporting && !importing && filePath.endsWith(".py", ignoreCase = true)
             ) { Text(if (running) "Running…" else "Run Python") }
             OutlinedButton(
                 onClick = { output = "Kotlin source editing is supported. Kotlin compilation/execution is being added as a separate toolchain; it is not falsely routed through Python." },
@@ -241,6 +272,11 @@ private fun ExecutionScreen() {
             },
             enabled = runtimeReady && !running && !exporting
         ) { Text(if (exporting) "Preparing ZIP…" else "Export project ZIP") }
+
+        OutlinedButton(
+            onClick = { importArchiveLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            enabled = runtimeReady && !running && !exporting && !importing
+        ) { Text(if (importing) "Importing ZIP…" else "Import project ZIP") }
         Text("Console", style = MaterialTheme.typography.titleMedium)
         Card(modifier = Modifier.fillMaxWidth().weight(0.65f)) {
             Text(
