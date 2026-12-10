@@ -68,6 +68,7 @@ Add directory creation, rename, delete, test runners, and build tools only after
 
 ## Tool safety and reliability
 
+- **Current prototype limitation:** embedded Python `exec` runs inside the app process with the app's Android permissions. Workspace file APIs reject path traversal, but this is not an operating-system sandbox and does not make arbitrary Python code safe. Only run code from trusted project sources until a genuinely isolated execution design is implemented.
 - Validate tool names, argument types, path normalization, file size, and workspace boundaries.
 - Reject path traversal and symlink escapes.
 - Apply bounded reads, output truncation metadata, and execution time/resource limits.
