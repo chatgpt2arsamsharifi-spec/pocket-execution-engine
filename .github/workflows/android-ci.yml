@@ -7,6 +7,16 @@ on:
       - "foundation/**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: "What PEE should ask the Android build worker to do"
+        required: true
+        type: choice
+        default: build_and_test
+        options:
+          - build_apk
+          - run_tests
+          - build_and_test
 
 permissions:
   contents: read
@@ -40,20 +50,34 @@ jobs:
           gradle-version: "8.13"
 
       - name: Test Python runtime and workspace
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
         run: PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
 
       - name: Build debug APK
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'run_tests'
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Upload debug APK
+      - name: Write build metadata
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'run_tests'
+        run: |
+          mkdir -p app/build/outputs/pee
+          printf '{\n  "repository": "%s",\n  "ref": "%s",\n  "commit": "%s",\n  "run_id": "%s",\n  "run_attempt": "%s",\n  "operation": "%s",\n  "artifact": "pocket-execution-engine-debug"\n}\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "${{ inputs.operation || 'build_and_test' }}" > app/build/outputs/pee/build-info.json
+
+      - name: Upload debug APK and build metadata
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'run_tests'
         uses: actions/upload-artifact@v4
         with:
           name: pocket-execution-engine-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/pee/build-info.json
           if-no-files-found: error
           retention-days: 14
 
       - name: Run Android unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
         run: gradle --no-daemon :app:testDebugUnitTest
 
       - name: Upload build and test reports
