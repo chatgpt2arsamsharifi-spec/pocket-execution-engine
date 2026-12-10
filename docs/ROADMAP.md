@@ -49,7 +49,20 @@ PEE is an internal development tool for the owner's software projects. The goal 
 - [ ] Show concise tool activity and require confirmation for destructive operations.
 - [ ] Verify a multi-step coding task can be completed using local tools with minimal user intervention.
 
-## Phase 5: Development workflow capabilities
+## Phase 5: Kotlin and Android development toolchain
+
+Kotlin support is a first-class project requirement because the primary target projects are Android applications.
+
+- [x] Make the workspace editor file-path agnostic so it can store and reopen `.kt`, `.kts`, Gradle Kotlin DSL, and other source files.
+- [ ] Add Kotlin syntax-aware editing and project file navigation.
+- [ ] Choose a supported Kotlin execution path for standalone snippets; do not assume Kotlin scripts are a lightweight interpreter.
+- [ ] Add a Gradle Wrapper task runner for existing Kotlin/JVM and Android projects.
+- [ ] Provide Android SDK / build-tools provisioning or a verified remote build fallback.
+- [ ] Build debug APKs, collect Gradle logs, test reports, and artifacts.
+- [ ] Add explicit capability detection: Kotlin/JVM compile, Android Gradle build, device install, and app launch are separate capabilities.
+- [ ] Test against a real Kotlin Android sample project.
+
+## Phase 6: Development workflow capabilities
 - [ ] Multi-file Python projects and imports.
 - [ ] Test runner integration.
 - [ ] Git-aware project status and diff inspection.
