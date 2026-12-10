@@ -2,23 +2,22 @@
 
 ## Product boundary
 
-PEE is an Android app, not a web page wrapped around a Termux server. The installed app must own its UI, workspace, execution lifecycle, and embedded interpreter.
+PEE is a standalone Android app, not a web page wrapped around a Termux server. The installed app owns its UI, local workspace, execution lifecycle, and embedded interpreter. Python runs on-device by default.
 
 ## Proposed layers
 
 ### 1. Android presentation
-- Kotlin
-- Jetpack Compose
-- Screens for workspace, editor, console, execution status, and settings
+- Kotlin and Jetpack Compose
+- Screens for workspace, editor, console, execution status, AI-assisted analysis, and settings
 - ViewModels expose immutable UI state
-- No interpreter work on the main thread
+- No interpreter or network work on the main thread
 
 ### 2. Application/domain layer
 - Project and file operations
 - Run request and execution-session models
 - Output and error events
 - Cancellation and timeout policy
-- Runtime capability reporting
+- Runtime and AI-provider capability reporting
 
 ### 3. Python runtime adapter
 - A narrow Kotlin interface around the embedded interpreter
@@ -33,21 +32,20 @@ PEE is an Android app, not a web page wrapped around a Termux server. The instal
 - Android Storage Access Framework for user-selected import/export locations
 - No broad storage permission unless a verified feature requires it
 
-## Runtime decision: OPEN
+### 5. AI provider layer
+- A provider-neutral interface for model capabilities such as chat, code review, data-analysis assistance, and structured responses
+- Separate adapters for OpenAI, DeepSeek, and xAI/Grok where their official APIs support the required capability
+- Provider selection, model selection, request status, usage/error reporting, and configurable request limits
+- Network requests run separately from local Python execution; the app remains useful when no AI provider is configured
+- Secrets stored using Android Keystore-backed secure storage where feasible; never commit credentials or place them in source control
+- Explicit user consent before sending code, files, console output, or datasets to a remote provider
+- Clear distinction between local execution and remote AI analysis
 
-The Python embedding technology is deliberately not frozen yet.
+The AI layer must use official, documented authentication and API routes. A ChatGPT subscription or consumer account does not automatically grant OpenAI API access. Do not scrape consumer apps, reuse browser session cookies, or ask users to paste account passwords. Provider credentials are configured independently and can be revoked by the user.
 
-The first technical spike must compare:
-- Android ABI coverage and native packaging
-- Python version availability
-- Compatibility with current Android Gradle Plugin and Gradle
-- Dependency installation and native Python packages
-- App size and startup time
-- Licensing and distribution constraints
-- Debugging, cancellation, and standard-stream integration
-- Maintenance health and reproducible CI builds
+## Runtime decision
 
-A candidate is accepted only after a minimal APK can launch on Android, initialize Python, execute a script, capture output and errors, and pass a device/emulator smoke test.
+Chaquopy 17.2.0 with Python 3.13 is the current proof-of-concept candidate in the Android scaffold. It remains a candidate until the build, runtime, output-capture, and device checks pass. Keep the runtime behind the adapter so it can be replaced if evidence requires it.
 
 ## Build and quality
 
@@ -55,11 +53,9 @@ A candidate is accepted only after a minimal APK can launch on Android, initiali
 - GitHub Actions builds debug APKs and runs available automated tests.
 - Unit tests cover domain logic and runtime-adapter contracts.
 - Instrumentation tests cover Android integration.
-- Release signing material must never be committed to the repository.
+- Release signing material and API credentials must never be committed.
 - CI artifacts are evidence of a build, not proof of device compatibility.
 
 ## Initial package direction
 
-Application ID proposal: `com.pocketexecutionengine.app`
-
-This can be changed before the first published build.
+Application ID: `com.pocketexecutionengine.app`
