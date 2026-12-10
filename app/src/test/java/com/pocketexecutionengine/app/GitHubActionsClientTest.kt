@@ -18,6 +18,40 @@ class GitHubActionsClientTest {
     }
 
     @Test
+    fun listsAccessibleRepositoriesWithPrivateVisibilityIncluded() {
+        val transport = FakeTransport(
+            GitHubHttpResponse(
+                200,
+                """[{"full_name":"owner/private-app","private":true,"default_branch":"main"},{"full_name":"owner/public-app","private":false,"default_branch":"trunk"}]"""
+            )
+        )
+        val repositories = GitHubActionsClient({ "token" }, transport).listAccessibleRepositories()
+
+        assertEquals("GET", transport.method)
+        assertTrue(transport.path!!.contains("visibility=all"))
+        assertEquals(2, repositories.size)
+        assertEquals("owner/private-app", repositories[0].fullName)
+        assertTrue(repositories[0].private)
+        assertEquals("trunk", repositories[1].defaultBranch)
+    }
+
+    @Test
+    fun listsBranchesAndCommitShas() {
+        val transport = FakeTransport(
+            GitHubHttpResponse(
+                200,
+                """[{"name":"main","commit":{"sha":"abc123"}},{"name":"feature/android","commit":{"sha":"def456"}}]"""
+            )
+        )
+        val branches = GitHubActionsClient({ "token" }, transport).listBranches("owner/project")
+
+        assertEquals("/repos/owner/project/branches?per_page=100", transport.path)
+        assertEquals(2, branches.size)
+        assertEquals("feature/android", branches[1].name)
+        assertEquals("def456", branches[1].commitSha)
+    }
+
+    @Test
     fun dispatchUsesOnlyAllowlistedOperationAndWorkflowDispatchEndpoint() {
         val transport = FakeTransport(GitHubHttpResponse(204, ""))
         val client = GitHubActionsClient({ "test-token" }, transport)
