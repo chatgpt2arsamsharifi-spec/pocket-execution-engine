@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "request_id": "pee-smoke-20261210-01",
+  "operation": "run_python",
+  "script": "pee-scripts/smoke_test.py"
+}

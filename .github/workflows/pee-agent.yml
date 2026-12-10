@@ -1,0 +1,50 @@
+name: PEE Agent Execution
+
+on:
+  push:
+    branches:
+      - "foundation/**"
+    paths:
+      - ".pee/request.json"
+      - ".github/workflows/pee-agent.yml"
+  pull_request:
+    paths:
+      - ".pee/request.json"
+      - "pee-scripts/**"
+      - ".github/workflows/pee-agent.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pee-agent-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  execute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout requested revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Execute validated PEE request
+        id: execute
+        run: python .github/scripts/pee_agent_runner.py
+
+      - name: Upload structured result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pee-agent-result-${{ github.run_id }}
+          path: .pee/results/**
+          if-no-files-found: error
+          retention-days: 7
