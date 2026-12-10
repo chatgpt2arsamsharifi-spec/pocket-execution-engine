@@ -31,7 +31,7 @@ class GitHubActionsClientTest {
         assertTrue(transport.path!!.contains("visibility=all"))
         assertEquals(2, repositories.size)
         assertEquals("owner/private-app", repositories[0].fullName)
-        assertTrue(repositories[0].private)
+        assertTrue(repositories[0].isPrivate)
         assertEquals("trunk", repositories[1].defaultBranch)
     }
 
