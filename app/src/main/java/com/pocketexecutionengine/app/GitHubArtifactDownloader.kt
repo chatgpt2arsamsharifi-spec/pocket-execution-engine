@@ -158,10 +158,25 @@ class GitHubArtifactDownloader(
                     entries++
                     require(entries <= maxEntries) { "Artifact contains too many entries" }
                     val name = entry.name
-                    require(!entry.isDirectory && isAllowedArtifactName(name)) {
+                    val normalizedName = if (entry.isDirectory) name.removeSuffix("/") else name
+                    require(isSafeRelativePath(normalizedName)) {
+                        "Unsafe artifact entry: $name"
+                    }
+                    if (entry.isDirectory) {
+                        val directory = File(staging, normalizedName).canonicalFile
+                        require(directory.path.startsWith(staging.canonicalPath + File.separator)) {
+                            "Artifact directory escapes destination"
+                        }
+                        require(directory.exists() || directory.mkdirs()) {
+                            "Could not create artifact directory"
+                        }
+                        zip.closeEntry()
+                        continue
+                    }
+                    require(isAllowedArtifactName(normalizedName)) {
                         "Unexpected artifact entry: $name"
                     }
-                    val output = File(staging, name).canonicalFile
+                    val output = File(staging, normalizedName).canonicalFile
                     require(output.path.startsWith(staging.canonicalPath + File.separator)) {
                         "Artifact entry escapes destination"
                     }
@@ -204,12 +219,15 @@ class GitHubArtifactDownloader(
         }
     }
 
-    private fun isAllowedArtifactName(name: String): Boolean {
+    private fun isSafeRelativePath(name: String): Boolean {
         if (name.isBlank() || name.startsWith("/") || name.contains('\\')) return false
         val parts = name.split('/')
-        if (parts.any { it.isBlank() || it == "." || it == ".." }) return false
-        return name.endsWith(".apk", ignoreCase = true) || parts.lastOrNull() == "build-info.json"
+        return parts.none { it.isBlank() || it == "." || it == ".." }
     }
+
+    private fun isAllowedArtifactName(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) ||
+            name.substringAfterLast('/') == "build-info.json"
 
     private fun validateRepository(repository: String) {
         val parts = repository.split('/')
