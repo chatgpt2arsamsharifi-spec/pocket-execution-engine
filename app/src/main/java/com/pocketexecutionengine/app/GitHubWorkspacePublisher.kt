@@ -72,6 +72,7 @@ class GitHubWorkspacePublisher(
         }
 
         val entries = JSONArray()
+        var publishedBytes = 0L
         for (file in files) {
             val relativePath = file.absolutePath.substring(root.absolutePath.length + 1)
                 .replace(File.separatorChar, '/')
@@ -79,6 +80,10 @@ class GitHubWorkspacePublisher(
             val bytes = file.readBytes()
             require(bytes.size.toLong() <= maxFileBytes) {
                 "File exceeds per-file upload limit: $relativePath"
+            }
+            publishedBytes += bytes.size.toLong()
+            require(publishedBytes <= maxTotalBytes) {
+                "Workspace exceeds the $maxTotalBytes-byte upload limit while reading files"
             }
             val blobPayload = JSONObject()
                 .put("content", Base64.getEncoder().encodeToString(bytes))
@@ -135,7 +140,7 @@ class GitHubWorkspacePublisher(
             branch = branch,
             commitSha = commitSha,
             fileCount = files.size,
-            totalBytes = totalBytes
+            totalBytes = publishedBytes
         )
     }
 
