@@ -21,9 +21,9 @@ class GitHubAppDeviceFlowClientTest {
 
         assertEquals("ABCD-EFGH", authorization.userCode)
         assertEquals(5L, authorization.intervalSeconds)
-        assertEquals("https://github.com/login/device/code", transport.url)
-        assertTrue(transport.body.contains("client_id=Iv1.clientId123"))
-        assertTrue(transport.body.contains("repository_id=123456"))
+        assertEquals("https://github.com/login/device/code", transport.url!!)
+        assertTrue(transport.body!!.contains("client_id=Iv1.clientId123"))
+        assertTrue(transport.body!!.contains("repository_id=123456"))
     }
 
     @Test
@@ -35,7 +35,7 @@ class GitHubAppDeviceFlowClientTest {
             .pollForAuthorization("Iv1.clientId123", validAuthorization())
 
         assertEquals(GitHubDevicePollResult.Pending, result)
-        assertTrue(transport.body.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"))
+        assertTrue(transport.body!!.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"))
     }
 
     @Test
@@ -83,8 +83,8 @@ class GitHubAppDeviceFlowClientTest {
 
         assertEquals("ghu_new", credentials.accessToken)
         assertEquals("ghr_new", credentials.refreshToken)
-        assertTrue(transport.body.contains("grant_type=refresh_token"))
-        assertTrue(transport.body.contains("refresh_token=ghr_old"))
+        assertTrue(transport.body!!.contains("grant_type=refresh_token"))
+        assertTrue(transport.body!!.contains("refresh_token=ghr_old"))
     }
 
     @Test
