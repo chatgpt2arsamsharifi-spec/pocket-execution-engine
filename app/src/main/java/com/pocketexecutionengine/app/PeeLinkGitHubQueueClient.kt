@@ -14,8 +14,10 @@ enum class PeeLinkClaimOutcome {
 }
 
 interface PeeLinkTaskLedger {
-    fun contains(idempotencyKey: String): Boolean
-    fun record(idempotencyKey: String)
+    fun isCompleted(idempotencyKey: String): Boolean
+    fun isClaimed(idempotencyKey: String): Boolean
+    fun recordClaimed(idempotencyKey: String)
+    fun recordCompleted(idempotencyKey: String)
 }
 
 /**
@@ -67,7 +69,7 @@ class PeeLinkGitHubQueueClient(
      */
     fun claimTask(task: PeeLinkTask, deviceId: String): PeeLinkClaimOutcome {
         require(deviceId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid device ID" }
-        if (ledger.contains(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
+        if (ledger.isCompleted(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
 
         val claimPath = "bridge/v1/claimed/${task.taskId}.json"
         val envelope = JSONObject()
@@ -80,7 +82,7 @@ class PeeLinkGitHubQueueClient(
         val response = putFile(claimPath, envelope.toString(), null,
             "PEE Link: claim ${task.taskId}")
         if (response.statusCode == 201) {
-            ledger.record(task.idempotencyKey)
+            ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.CLAIMED
         }
         if (response.statusCode != 422) throw GitHubApiException(response.statusCode, response.body)
@@ -89,13 +91,13 @@ class PeeLinkGitHubQueueClient(
             ?: throw GitHubApiException(422, "Claim already exists but could not be read")
         val existingEnvelope = JSONObject(decodeContent(existing))
         if (existingEnvelope.optString("claimed_by") == deviceId) {
-            ledger.record(task.idempotencyKey)
+            ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
         }
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
     }
 
-    fun publishResult(result: PeeLinkResult): String {
+    fun publishResult(result: PeeLinkResult, idempotencyKey: String? = null): String {
         val path = "bridge/v1/results/${result.taskId}.json"
         val existing = readFile(path)
         val response = putFile(
@@ -107,9 +109,11 @@ class PeeLinkGitHubQueueClient(
         require(response.statusCode == 200 || response.statusCode == 201) {
             "Unexpected GitHub result status: HTTP ${response.statusCode}"
         }
-        return JSONObject(response.body).optJSONObject("commit")
+        val commit = JSONObject(response.body).optJSONObject("commit")
             ?.optString("sha").orEmpty()
             .ifBlank { "published" }
+        if (!idempotencyKey.isNullOrBlank()) ledger.recordCompleted(idempotencyKey)
+        return commit
     }
 
     private fun readFile(relativePath: String): JSONObject? {
@@ -176,13 +180,25 @@ class SharedPreferencesPeeLinkTaskLedger(
     private val preferences: SharedPreferences
 ) : PeeLinkTaskLedger {
     @Synchronized
-    override fun contains(idempotencyKey: String): Boolean =
-        preferences.getBoolean(storageKey(idempotencyKey), false)
+    override fun isCompleted(idempotencyKey: String): Boolean =
+        preferences.getString(storageKey(idempotencyKey), null) == "completed"
 
     @Synchronized
-    override fun record(idempotencyKey: String) {
-        check(preferences.edit().putBoolean(storageKey(idempotencyKey), true).commit()) {
-            "Could not persist PEE Link idempotency marker"
+    override fun isClaimed(idempotencyKey: String): Boolean =
+        preferences.getString(storageKey(idempotencyKey), null) == "claimed"
+
+    @Synchronized
+    override fun recordClaimed(idempotencyKey: String) {
+        if (isCompleted(idempotencyKey)) return
+        check(preferences.edit().putString(storageKey(idempotencyKey), "claimed").commit()) {
+            "Could not persist PEE Link claim marker"
+        }
+    }
+
+    @Synchronized
+    override fun recordCompleted(idempotencyKey: String) {
+        check(preferences.edit().putString(storageKey(idempotencyKey), "completed").commit()) {
+            "Could not persist PEE Link completion marker"
         }
     }
 
