@@ -86,5 +86,5 @@ def run_code(source: str) -> str:
             traceback.print_exc(file=stderr)
     out, err = stdout.getvalue(), stderr.getvalue()
     if err:
-        return out + ("\\n" if out and not out.endswith("\\n") else "") + err
+        return out + ("\n" if out and not out.endswith("\n") else "") + err
     return out or "(no output)"
