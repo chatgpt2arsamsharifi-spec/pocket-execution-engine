@@ -181,6 +181,7 @@ class PeeLinkGitHubQueueClientTest {
 
     @Test
     fun publishesNewResultToResultsDirectory() {
+        val ledger = FakeLedger()
         val transport = FakeTransport { method, path, body ->
             when {
                 method == "GET" -> GitHubHttpResponse(404, "not found")
@@ -194,7 +195,7 @@ class PeeLinkGitHubQueueClientTest {
                 else -> GitHubHttpResponse(500, "unexpected")
             }
         }
-        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
 
         assertEquals("result-commit", client.publishResult(result(), "idem-00000001"))
         assertTrue(ledger.isCompleted("idem-00000001"))
