@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -52,19 +52,6 @@ jobs:
       - name: Test Python runtime and workspace
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
         run: PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
-
-      - name: Execute PEE agent request
-        if: hashFiles('.pee/request.json') != ''
-        run: python .github/scripts/pee_agent_runner.py
-
-      - name: Upload PEE agent result
-        if: always() && hashFiles('.pee/request.json') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: pee-agent-result-${{ github.run_id }}
-          path: .pee/results/**
-          if-no-files-found: error
-          retention-days: 7
 
       - name: Build debug APK
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'run_tests'
