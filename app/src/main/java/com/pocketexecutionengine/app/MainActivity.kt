@@ -70,9 +70,9 @@ private fun ExecutionScreen() {
                 ).toString()
             }
             runtimeReady = true
-            output = "Python runtime ready.\\nWorkspace: $workspacePath"
+            output = "Python runtime ready.\nWorkspace: $workspacePath"
         } catch (error: Exception) {
-            output = "Runtime initialization failed:\\n" +
+            output = "Runtime initialization failed:\n" +
                 (error.message ?: error::class.java.simpleName)
         }
     }
@@ -108,7 +108,7 @@ private fun ExecutionScreen() {
                                     .callAttr("run_code", source).toString()
                             }
                         } catch (error: Exception) {
-                            "Execution bridge failed:\\n" +
+                            "Execution bridge failed:\n" +
                                 (error.message ?: error::class.java.simpleName)
                         }
                         running = false
@@ -129,7 +129,7 @@ private fun ExecutionScreen() {
                                 Python.getInstance().getModule("pee_runtime")
                                     .callAttr("write_file", "main.py", source).toString()
                             }
-                            "Saved main.py to workspace.\\n$workspacePath"
+                            "Saved main.py to workspace.\n$workspacePath"
                         } catch (error: Exception) {
                             "Save failed: ${error.message}"
                         }
