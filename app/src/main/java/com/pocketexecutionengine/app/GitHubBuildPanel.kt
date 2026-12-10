@@ -1,0 +1,228 @@
+package com.pocketexecutionengine.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun GitHubBuildPanel(
+    connected: Boolean,
+    clientId: String,
+    onStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tokenStore = remember(context) { GitHubTokenStore(context) }
+    var repositories by remember { mutableStateOf<List<GitHubRepository>>(emptyList()) }
+    var branches by remember { mutableStateOf<List<GitHubBranch>>(emptyList()) }
+    var selectedRepository by remember { mutableStateOf<GitHubRepository?>(null) }
+    var selectedBranch by remember { mutableStateOf<GitHubBranch?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var buildJob by remember { mutableStateOf<Job?>(null) }
+    var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
+
+    fun client(): GitHubActionsClient {
+        val provider = GitHubAccessTokenProvider(
+            clientIdProvider = { clientId },
+            credentials = AndroidGitHubCredentialRepository(tokenStore)
+        )
+        return GitHubActionsClient({ provider() })
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Repository and build worker", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "GitHub is used only to synchronize source and request builds. Code execution remains on the selected execution device.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(
+                onClick = {
+                    loading = true
+                    scope.launch {
+                        try {
+                            val found = withContext(Dispatchers.IO) { client().listAccessibleRepositories() }
+                            repositories = found
+                            if (selectedRepository == null) {
+                                selectedRepository = found.firstOrNull {
+                                    it.fullName.equals("minabeygani3-cmd/pocket-execution-engine", ignoreCase = true)
+                                } ?: found.firstOrNull()
+                            }
+                            buildStatus = "Loaded ${found.size} repositories (GitHub API first page, up to 100)."
+                            selectedRepository?.let { repo ->
+                                val foundBranches = withContext(Dispatchers.IO) { client().listBranches(repo.fullName) }
+                                branches = foundBranches
+                                selectedBranch = foundBranches.firstOrNull { it.name == repo.defaultBranch }
+                                    ?: foundBranches.firstOrNull()
+                            }
+                        } catch (error: Exception) {
+                            buildStatus = "Repository discovery failed: ${error.message ?: error::class.java.simpleName}"
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                enabled = connected && !loading && buildJob == null && clientId.isNotBlank()
+            ) { Text(if (loading) "Loading repositories…" else "Load repositories") }
+
+            if (repositories.isNotEmpty()) {
+                Text("Repositories", style = MaterialTheme.typography.labelLarge)
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
+                    items(repositories, key = { it.fullName }) { repository ->
+                        OutlinedButton(
+                            onClick = {
+                                selectedRepository = repository
+                                selectedBranch = null
+                                branches = emptyList()
+                                loading = true
+                                scope.launch {
+                                    try {
+                                        val found = withContext(Dispatchers.IO) {
+                                            client().listBranches(repository.fullName)
+                                        }
+                                        branches = found
+                                        selectedBranch = found.firstOrNull { it.name == repository.defaultBranch }
+                                            ?: found.firstOrNull()
+                                        buildStatus = "Loaded ${found.size} branches for ${repository.fullName} (first page, up to 100)."
+                                    } catch (error: Exception) {
+                                        buildStatus = "Branch discovery failed: ${error.message ?: error::class.java.simpleName}"
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !loading && buildJob == null
+                        ) {
+                            Text(
+                                (if (selectedRepository?.fullName == repository.fullName) "✓ " else "") +
+                                    repository.fullName + if (repository.isPrivate) " · private" else " · public"
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (branches.isNotEmpty()) {
+                Text("Branches", style = MaterialTheme.typography.labelLarge)
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)) {
+                    items(branches, key = { it.name }) { branch ->
+                        OutlinedButton(
+                            onClick = { selectedBranch = branch },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = buildJob == null
+                        ) {
+                            Text(
+                                (if (selectedBranch?.name == branch.name) "✓ " else "") + branch.name
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "Selected: ${selectedRepository?.fullName ?: "none"} / ${selectedBranch?.name ?: "no branch"}",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val repository = selectedRepository ?: return@Button
+                        val branch = selectedBranch ?: return@Button
+                        buildJob = scope.launch {
+                            try {
+                                buildStatus = "Dispatching build_and_test for ${repository.fullName}@${branch.name}…"
+                                val api = client()
+                                val receipt = withContext(Dispatchers.IO) {
+                                    api.dispatchBuild(repository.fullName, branch.name, BuildOperation.BUILD_AND_TEST)
+                                }
+                                buildStatus = "Accepted. Request ID: ${receipt.requestId}. Finding workflow run…"
+                                var run: GitHubWorkflowRun? = null
+                                repeat(12) {
+                                    run = withContext(Dispatchers.IO) { api.findDispatchedRun(receipt) }
+                                    if (run != null) return@repeat
+                                    delay(2500)
+                                }
+                                val matched = run ?: throw IllegalStateException(
+                                    "GitHub accepted the dispatch, but the matching run was not visible yet. Request ID: ${receipt.requestId}"
+                                )
+                                buildStatus = "Run #${matched.id}: ${matched.status}. ${matched.htmlUrl}"
+                                var finished = matched
+                                var elapsedSeconds = 0
+                                while (finished.status != "completed" && elapsedSeconds < 1800) {
+                                    delay(8000)
+                                    elapsedSeconds += 8
+                                    finished = withContext(Dispatchers.IO) {
+                                        api.getRun(repository.fullName, matched.id)
+                                    }
+                                    buildStatus = "Run #${finished.id}: ${finished.status} · ${elapsedSeconds}s elapsed"
+                                }
+                                if (finished.status == "completed") {
+                                    val jobs = withContext(Dispatchers.IO) {
+                                        api.getRunJobs(repository.fullName, finished.id)
+                                    }
+                                    val details = jobs.joinToString("\n") { job ->
+                                        "${job.name}: ${job.conclusion ?: job.status}"
+                                    }
+                                    buildStatus = "Run #${finished.id}: ${finished.conclusion ?: "completed"}\n$details\n${finished.htmlUrl}"
+                                    onStatus(buildStatus)
+                                } else {
+                                    buildStatus = "Run #${finished.id} is still active after 30 minutes. Monitoring stopped; GitHub continues independently."
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                buildStatus = "Build request failed: ${error.message ?: error::class.java.simpleName}"
+                                onStatus(buildStatus)
+                            } finally {
+                                buildJob = null
+                            }
+                        }
+                    },
+                    enabled = connected && buildJob == null && !loading &&
+                        selectedRepository != null && selectedBranch != null
+                ) { Text(if (buildJob != null) "Build running…" else "Build and test") }
+                OutlinedButton(
+                    onClick = {
+                        buildJob?.cancel()
+                        buildJob = null
+                        buildStatus = "Stopped monitoring. Any already-dispatched GitHub workflow continues independently."
+                    },
+                    enabled = buildJob != null
+                ) { Text("Stop monitoring") }
+            }
+            Text(buildStatus, style = MaterialTheme.typography.bodySmall)
+            if (!connected) {
+                Text("Connect GitHub above to enable repository discovery and build dispatch.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
