@@ -1,0 +1,39 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from pee_runtime import configure_workspace, delete_file, list_files, read_file, run_code, write_file
+
+
+class WorkspaceRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        configure_workspace(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_write_read_and_list(self):
+        write_file("src/main.py", "print('hello')")
+        self.assertEqual(read_file("src/main.py"), "print('hello')")
+        entries = list_files("src")
+        self.assertEqual(entries[0]["name"], "main.py")
+        self.assertFalse(entries[0]["is_dir"])
+
+    def test_delete_file(self):
+        write_file("remove.txt", "temporary")
+        self.assertTrue(delete_file("remove.txt"))
+        with self.assertRaises(FileNotFoundError):
+            read_file("remove.txt")
+
+    def test_reject_path_traversal(self):
+        with self.assertRaises(ValueError):
+            write_file("../outside.txt", "nope")
+
+    def test_persistent_execution_namespace(self):
+        self.assertIn("41", run_code("answer = 41"))
+        self.assertIn("42", run_code("print(answer + 1)"))
+
+
+if __name__ == "__main__":
+    unittest.main()
