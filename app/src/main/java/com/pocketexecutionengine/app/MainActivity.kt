@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,24 +57,29 @@ private fun ExecutionScreen() {
     var output by remember { mutableStateOf("Python runtime is starting…") }
     var running by remember { mutableStateOf(false) }
     var runtimeReady by remember { mutableStateOf(false) }
+    var workspacePath by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         try {
-            withContext(Dispatchers.IO) {
+            workspacePath = withContext(Dispatchers.IO) {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(App.instance))
-                Python.getInstance().getModule("pee_runtime")
+                val module = Python.getInstance().getModule("pee_runtime")
+                module.callAttr(
+                    "configure_workspace",
+                    File(App.instance.filesDir, "pee-workspace").absolutePath
+                ).toString()
             }
             runtimeReady = true
-            output = "Python runtime ready."
+            output = "Python runtime ready.\\nWorkspace: $workspacePath"
         } catch (error: Exception) {
-            output = "Runtime initialization failed:\n" +
+            output = "Runtime initialization failed:\\n" +
                 (error.message ?: error::class.java.simpleName)
         }
     }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Pocket Execution Engine", style = MaterialTheme.typography.headlineSmall)
         Text(
@@ -81,7 +87,7 @@ private fun ExecutionScreen() {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.secondary
         )
-        Text("Python editor", style = MaterialTheme.typography.titleMedium)
+        Text("Workspace: " + if (runtimeReady) "Ready" else "Preparing", style = MaterialTheme.typography.labelSmall)
         OutlinedTextField(
             value = source,
             onValueChange = { source = it },
@@ -102,7 +108,7 @@ private fun ExecutionScreen() {
                                     .callAttr("run_code", source).toString()
                             }
                         } catch (error: Exception) {
-                            "Execution bridge failed:\n" +
+                            "Execution bridge failed:\\n" +
                                 (error.message ?: error::class.java.simpleName)
                         }
                         running = false
@@ -111,11 +117,56 @@ private fun ExecutionScreen() {
                 enabled = runtimeReady && !running
             ) { Text(if (running) "Running…" else "Run") }
             OutlinedButton(onClick = { source = "" }, enabled = !running) {
-                Text("Clear editor")
+                Text("Clear")
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        output = try {
+                            withContext(Dispatchers.IO) {
+                                Python.getInstance().getModule("pee_runtime")
+                                    .callAttr("write_file", "main.py", source).toString()
+                            }
+                            "Saved main.py to workspace.\\n$workspacePath"
+                        } catch (error: Exception) {
+                            "Save failed: ${error.message}"
+                        }
+                    }
+                },
+                enabled = runtimeReady && !running
+            ) { Text("Save main.py") }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        try {
+                            source = withContext(Dispatchers.IO) {
+                                Python.getInstance().getModule("pee_runtime")
+                                    .callAttr("read_file", "main.py").toString()
+                            }
+                            output = "Loaded main.py from workspace."
+                        } catch (error: Exception) {
+                            output = "Open failed: ${error.message}"
+                        }
+                    }
+                },
+                enabled = runtimeReady && !running
+            ) { Text("Open main.py") }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        output = withContext(Dispatchers.IO) {
+                            Python.getInstance().getModule("pee_runtime")
+                                .callAttr("list_files").toString()
+                        }
+                    }
+                },
+                enabled = runtimeReady && !running
+            ) { Text("Files") }
+        }
         Text("Console", style = MaterialTheme.typography.titleMedium)
-        Card(modifier = Modifier.fillMaxWidth().weight(0.8f)) {
+        Card(modifier = Modifier.fillMaxWidth().weight(0.65f)) {
             Text(
                 output,
                 modifier = Modifier.fillMaxWidth().padding(12.dp)
