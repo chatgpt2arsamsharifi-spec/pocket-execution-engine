@@ -14,7 +14,11 @@ The workflow's `run-name` includes the request ID. This is necessary because Git
 
 ## Authentication boundary
 
-The client receives a token through an injected provider. No token is hard-coded, logged, or persisted by this client. Android OAuth, secure token storage, repository discovery, and the UI are separate unfinished work.
+The client receives a token through an injected provider. No token is hard-coded or logged by this client.
+
+`GitHubTokenStore` now persists an access token only as AES-GCM ciphertext in app-private preferences. Its AES-256 key is generated and retained by Android Keystore; the stored IV and ciphertext are authenticated with a versioned associated-data value. The store supports save, read, and clear, and an Android instrumented test checks round-trip behavior, plaintext absence, and clearing. This protects the credential at rest but does not protect it from a compromised app process or a device owner with control of the running app.
+
+OAuth authorization, token refresh/revocation, repository discovery, and the user interface remain unfinished.
 
 The eventual authorization flow must use a user-authorized GitHub OAuth/App integration and Android Keystore-backed credential storage. Never request a GitHub password, scrape browser cookies, or place a token in source code or project files.
 
@@ -35,6 +39,8 @@ The full upload, artifact-download, retry, and cancellation lifecycle is not yet
 
 - Validate repository identifiers and workflow file names before requests.
 - Use HTTPS and GitHub's versioned REST API headers.
+- Store returned credentials through `GitHubTokenStore`; never use plaintext preferences, source constants, logs, or workspace files.
+- Run the credential-store instrumented tests on an Android emulator in CI.
 - Keep network operations off the Android main thread.
 - Never expose arbitrary shell or arbitrary workflow dispatch inputs.
 - Do not silently upload the workspace.
