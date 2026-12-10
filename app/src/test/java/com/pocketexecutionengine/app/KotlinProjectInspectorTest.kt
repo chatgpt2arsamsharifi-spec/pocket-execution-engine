@@ -46,7 +46,7 @@ class KotlinProjectInspectorTest {
         assertTrue(report.hasWrapperProperties)
         assertEquals(listOf("app/src/main/java/demo/MainActivity.kt"), report.kotlinSourceFiles)
         assertEquals(listOf("app/src/test/java/demo/MainActivityTest.kt"), report.kotlinTestFiles)
-        assertEquals(listOf("build.gradle.kts", "app/build.gradle.kts"), report.gradleKotlinDslFiles.sorted())
+        assertEquals(listOf("app/build.gradle.kts", "build.gradle.kts"), report.gradleKotlinDslFiles.sorted())
         assertEquals(listOf("demo"), report.packageNames)
         assertEquals(4, report.sourceLineCount)
     }
