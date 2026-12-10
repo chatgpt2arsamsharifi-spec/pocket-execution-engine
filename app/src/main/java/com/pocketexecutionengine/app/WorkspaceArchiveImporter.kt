@@ -38,8 +38,11 @@ object WorkspaceArchiveImporter {
         try {
             val kinds = HashMap<String, Boolean>()
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zip ->
-                while (true) {
+                var entryCount = 0
+            while (true) {
                     val entry = zip.nextEntry ?: break
+                    entryCount += 1
+                    require(entryCount <= maxFiles * 2 + 100) { "Archive contains too many entries" }
                     val normalized = normalizeEntry(entry.name)
                     val isDirectory = entry.isDirectory || entry.name.endsWith("/")
                     require(!kinds.containsKey(normalized)) { "Archive contains duplicate path: $normalized" }

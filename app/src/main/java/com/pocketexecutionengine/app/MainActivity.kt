@@ -111,7 +111,19 @@ private fun ExecutionScreen() {
                     val result = withContext(Dispatchers.IO) {
                         val input = context.contentResolver.openInputStream(uri)
                             ?: throw IllegalStateException("Could not open selected archive")
-                        input.use { source -> temporary.outputStream().use { sink -> source.copyTo(sink) } }
+                        input.use { source ->
+                            temporary.outputStream().use { sink ->
+                                val buffer = ByteArray(32 * 1024)
+                                var copied = 0L
+                                while (true) {
+                                    val count = source.read(buffer)
+                                    if (count < 0) break
+                                    copied += count
+                                    require(copied <= 50L * 1024L * 1024L) { "Selected ZIP exceeds the 50 MiB upload limit" }
+                                    sink.write(buffer, 0, count)
+                                }
+                            }
+                        }
                         WorkspaceArchiveImporter.importZip(
                             temporary,
                             File(App.instance.filesDir, "pee-workspace")
