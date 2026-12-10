@@ -1,8 +1,11 @@
 package com.pocketexecutionengine.app
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
+import java.io.FileInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,9 +53,9 @@ private fun ExecutionScreen() {
     val scope = rememberCoroutineScope()
     var source by remember {
         mutableStateOf(
-            "print(\"Hello from Pocket Execution Engine!\")\n" +
-                "print(17 + 25)\n" +
-                "for i in range(3):\n    print(\"Run\", i + 1)"
+            "print(\"Hello from Pocket Execution Engine!\")\\n" +
+                "print(17 + 25)\\n" +
+                "for i in range(3):\\n    print(\"Run\", i + 1)"
         )
     }
     var filePath by remember { mutableStateOf("main.py") }
@@ -59,6 +63,36 @@ private fun ExecutionScreen() {
     var running by remember { mutableStateOf(false) }
     var runtimeReady by remember { mutableStateOf(false) }
     var workspacePath by remember { mutableStateOf("") }
+    var exporting by remember { mutableStateOf(false) }
+    var pendingArchive by remember { mutableStateOf<File?>(null) }
+
+    val saveArchiveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destination: Uri? ->
+        val archive = pendingArchive
+        pendingArchive = null
+        if (destination == null) {
+            archive?.delete()
+            output = "Archive export cancelled."
+        } else if (archive == null) {
+            output = "Export failed: temporary archive was not available."
+        } else {
+            scope.launch {
+                output = try {
+                    withContext(Dispatchers.IO) {
+                        val target = contentResolver.openOutputStream(destination)
+                            ?: throw IllegalStateException("Could not open selected destination")
+                        target.use { sink -> FileInputStream(archive).use { input -> input.copyTo(sink) } }
+                        "Saved project ZIP.\\n${archive.length()} bytes."
+                    }
+                } catch (error: Exception) {
+                    "Export failed: " + (error.message ?: error::class.java.simpleName)
+                } finally {
+                    archive.delete()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -71,9 +105,9 @@ private fun ExecutionScreen() {
                 ).toString()
             }
             runtimeReady = true
-            output = "Python runtime ready.\nWorkspace: $workspacePath"
+            output = "Python runtime ready.\\nWorkspace: $workspacePath"
         } catch (error: Exception) {
-            output = "Runtime initialization failed:\n" +
+            output = "Runtime initialization failed:\\n" +
                 (error.message ?: error::class.java.simpleName)
         }
     }
@@ -116,19 +150,19 @@ private fun ExecutionScreen() {
                                     .callAttr("run_code", source).toString()
                             }
                         } catch (error: Exception) {
-                            "Execution bridge failed:\n" +
+                            "Execution bridge failed:\\n" +
                                 (error.message ?: error::class.java.simpleName)
                         }
                         running = false
                     }
                 },
-                enabled = runtimeReady && !running && filePath.endsWith(".py", ignoreCase = true)
+                enabled = runtimeReady && !running && !exporting && filePath.endsWith(".py", ignoreCase = true)
             ) { Text(if (running) "Running…" else "Run Python") }
             OutlinedButton(
                 onClick = { output = "Kotlin source editing is supported. Kotlin compilation/execution is being added as a separate toolchain; it is not falsely routed through Python." },
-                enabled = runtimeReady && !running && (filePath.endsWith(".kt", ignoreCase = true) || filePath.endsWith(".kts", ignoreCase = true))
+                enabled = runtimeReady && !running && !exporting && (filePath.endsWith(".kt", ignoreCase = true) || filePath.endsWith(".kts", ignoreCase = true))
             ) { Text("Kotlin status") }
-            OutlinedButton(onClick = { source = "" }, enabled = !running) { Text("Clear") }
+            OutlinedButton(onClick = { source = "" }, enabled = !running && !exporting) { Text("Clear") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -139,13 +173,13 @@ private fun ExecutionScreen() {
                                 Python.getInstance().getModule("pee_runtime")
                                     .callAttr("write_file", filePath, source).toString()
                             }
-                            "Saved $filePath to workspace.\n$workspacePath"
+                            "Saved $filePath to workspace.\\n$workspacePath"
                         } catch (error: Exception) {
                             "Save failed: ${error.message}"
                         }
                     }
                 },
-                enabled = runtimeReady && !running
+                enabled = runtimeReady && !running && !exporting
             ) { Text("Save file") }
             OutlinedButton(
                 onClick = {
@@ -161,7 +195,7 @@ private fun ExecutionScreen() {
                         }
                     }
                 },
-                enabled = runtimeReady && !running
+                enabled = runtimeReady && !running && !exporting
             ) { Text("Open file") }
             OutlinedButton(
                 onClick = {
@@ -172,9 +206,39 @@ private fun ExecutionScreen() {
                         }
                     }
                 },
-                enabled = runtimeReady && !running
+                enabled = runtimeReady && !running && !exporting
             ) { Text("Files") }
         }
+        Button(
+            onClick = {
+                scope.launch {
+                    exporting = true
+                    output = "Preparing project archive…"
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            val root = File(App.instance.filesDir, "pee-workspace")
+                            val archiveDir = File(cacheDir, "pee-exports")
+                            if (!archiveDir.exists() && !archiveDir.mkdirs()) {
+                                throw IllegalStateException("Could not create temporary export directory")
+                            }
+                            WorkspaceArchiveExporter.export(
+                                workspaceRoot = root,
+                                destination = File(archiveDir, "pocket-workspace.zip")
+                            )
+                        }
+                        pendingArchive = result.archive
+                        output = "Archive prepared.\\nFiles: ${result.fileCount}\\nUncompressed: ${result.uncompressedBytes} bytes\\nZIP: ${result.archiveBytes} bytes\\n\\nFilename exclusions are a convenience filter, not a secret scan. Review the project before sharing."
+                        saveArchiveLauncher.launch("pocket-workspace.zip")
+                    } catch (error: Exception) {
+                        output = "Archive preparation failed:\\n" +
+                            (error.message ?: error::class.java.simpleName)
+                    } finally {
+                        exporting = false
+                    }
+                }
+            },
+            enabled = runtimeReady && !running && !exporting
+        ) { Text(if (exporting) "Preparing ZIP…" else "Export project ZIP") }
         Text("Console", style = MaterialTheme.typography.titleMedium)
         Card(modifier = Modifier.fillMaxWidth().weight(0.65f)) {
             Text(
