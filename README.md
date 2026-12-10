@@ -27,6 +27,13 @@ The user should not need to manually shuttle files and console output between th
 - ChatGPT is the only intended model provider for the initial implementation.
 - The intended account connection is the user's own ChatGPT account, not API keys, shared credentials, other users' accounts, or other model providers.
 
+## Execution and build strategy
+
+- GitHub Actions is the selected remote worker for Android Gradle builds and APK artifacts; the phone does not need a full Android SDK installation.
+- The current workflow supports fixed operations: `build_apk`, `run_tests`, and `build_and_test`.
+- PEE-to-GitHub repository sync, workflow dispatch/polling, and APK retrieval are not yet implemented in the Android app.
+- Directly exposing PEE as a ChatGPT-callable tool requires an officially supported custom-tool/MCP connection. The current Free account does not expose Developer Mode for custom MCP connections, so this is an account-level gate, not a feature we should fake.
+
 ## ChatGPT connection feasibility
 
 Investigate the official Sign in with ChatGPT open-source flow and its Responses API scopes. Do not assume that a ChatGPT Free account can use included-plan inference: OpenAI's current documentation explicitly names eligible Plus and Pro users for ChatGPT-plan usage. The Free account must be tested for actual granted scopes and entitlement before this path is considered viable.
@@ -49,6 +56,7 @@ The current scaffold uses Kotlin, Jetpack Compose, and Chaquopy 17.2.0 with Pyth
 - [ADR 0002: First Android slice](docs/decisions/0002-first-android-slice.md)
 - [ADR 0003: ChatGPT account connection and local tool host](docs/decisions/0003-chatgpt-local-tool-host.md)
 - [ADR 0004: Kotlin and Android build toolchain](docs/decisions/0004-kotlin-android-toolchain.md)
+- [ADR 0005: ChatGPT-callable PEE tool](docs/decisions/0005-chatgpt-callable-pee-tool.md)
 - [Kotlin toolchain independent review brief](docs/reviews/kotlin-android-toolchain-review-brief.md)
 
 ## Principles
