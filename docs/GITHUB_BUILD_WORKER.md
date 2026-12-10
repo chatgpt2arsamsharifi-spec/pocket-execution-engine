@@ -18,7 +18,9 @@ The client receives a token through an injected provider. No token is hard-coded
 
 `GitHubTokenStore` now persists an access token only as AES-GCM ciphertext in app-private preferences. Its AES-256 key is generated and retained by Android Keystore; the stored IV and ciphertext are authenticated with a versioned associated-data value. The store supports save, read, and clear, and an Android instrumented test checks round-trip behavior, plaintext absence, and clearing. This protects the credential at rest but does not protect it from a compromised app process or a device owner with control of the running app.
 
-OAuth authorization, token refresh/revocation, repository discovery, and the user interface remain unfinished.
+`GitHubAppDeviceFlowClient` now implements GitHub App Device Flow request, polling-state parsing, slow-down interval handling, and refresh-token exchange. The client accepts an optional repository ID restriction and rejects any verification URL other than the fixed official GitHub device page. The Android UI that displays the code, opens that page, polls at the required interval, saves credentials, and supports disconnect is still unfinished. Device Flow must be enabled in the GitHub App registration before this can work.
+
+The native app does not ship a GitHub App private key or client secret. Device Flow is being used as the public-client authorization path; the eventual UI must clearly identify the GitHub App and show the fixed official verification URL to reduce phishing confusion.
 
 The eventual authorization flow must use a user-authorized GitHub OAuth/App integration and Android Keystore-backed credential storage. Never request a GitHub password, scrape browser cookies, or place a token in source code or project files.
 
@@ -39,7 +41,9 @@ The full upload, artifact-download, retry, and cancellation lifecycle is not yet
 
 - Validate repository identifiers and workflow file names before requests.
 - Use HTTPS and GitHub's versioned REST API headers.
-- Store returned credentials through `GitHubTokenStore`; never use plaintext preferences, source constants, logs, or workspace files.
+- Store access and refresh credentials through `GitHubTokenStore`; never use plaintext preferences, source constants, logs, or workspace files.
+- Keep OAuth polling at or above the server-provided interval. Each `slow_down` response increases the next interval by five seconds.
+- Show only the fixed `https://github.com/login/device` verification URL, and clearly identify the GitHub App before the user authorizes it.
 - Run the credential-store instrumented tests on an Android emulator in CI.
 - Keep network operations off the Android main thread.
 - Never expose arbitrary shell or arbitrary workflow dispatch inputs.
