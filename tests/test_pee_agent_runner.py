@@ -25,9 +25,11 @@ class AgentRunnerTests(unittest.TestCase):
         os.environ["GITHUB_SHA"] = "abc123"
         os.environ["GITHUB_RUN_ID"] = "42"
         os.environ["GITHUB_REF"] = "refs/heads/test"
+        os.environ["ACTIONS_RUNTIME_TOKEN"] = "must-not-reach-script"
 
     def tearDown(self):
         self.temp.cleanup()
+        os.environ.pop("ACTIONS_RUNTIME_TOKEN", None)
 
     def write_request(self, **values):
         request = {
@@ -41,7 +43,9 @@ class AgentRunnerTests(unittest.TestCase):
 
     def test_runs_script_and_captures_structured_output(self):
         (self.root / "pee-scripts" / "task.py").write_text(
-            "print('agent-output')\nprint(6 * 7)\n", encoding="utf-8"
+            "import os\nprint('agent-output')\nprint(6 * 7)\n"
+            "print(os.getenv('ACTIONS_RUNTIME_TOKEN'))\n",
+            encoding="utf-8",
         )
         self.write_request()
 
@@ -55,6 +59,7 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertIn("agent-output", result["stdout"])
         self.assertIn("42", result["stdout"])
         self.assertEqual(result["stderr"], "")
+        self.assertNotIn("must-not-reach-script", result["stdout"])
 
     def test_rejects_path_traversal(self):
         self.write_request(script="pee-scripts/../../outside.py")
