@@ -1,21 +1,23 @@
 package com.pocketexecutionengine.app
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.time.Instant
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 
 /**
- * Stores a GitHub access token encrypted with an AES-256-GCM key held by Android Keystore.
+ * Stores GitHub credentials encrypted with an AES-256-GCM key held by Android Keystore.
  *
- * The token is never written to preferences in plaintext. This protects the app's local
- * credential copy at rest, but does not make a compromised/unlocked app process trustworthy.
+ * Tokens are never written to preferences in plaintext. This protects the local credential
+ * copy at rest, but does not make a compromised/unlocked app process trustworthy.
  */
 class GitHubTokenStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
@@ -25,13 +27,66 @@ class GitHubTokenStore(context: Context) {
 
     @Synchronized
     fun saveAccessToken(token: String) {
-        require(token.isNotBlank()) { "GitHub access token must not be blank" }
-        require(token.length <= MAX_TOKEN_LENGTH) { "GitHub access token is unexpectedly long" }
+        saveCredentials(GitHubOAuthCredentials(token, null, null, null))
+    }
 
+    @Synchronized
+    fun readAccessToken(): String? = readCredentials()?.accessToken
+
+    @Synchronized
+    fun saveCredentials(credentials: GitHubOAuthCredentials) {
+        require(credentials.accessToken.isNotBlank()) { "GitHub access token must not be blank" }
+        require(credentials.accessToken.length <= MAX_TOKEN_LENGTH) { "GitHub access token is unexpectedly long" }
+        require(credentials.refreshToken == null || credentials.refreshToken.length <= MAX_TOKEN_LENGTH) {
+            "GitHub refresh token is unexpectedly long"
+        }
+
+        val payload = JSONObject()
+            .put("version", PAYLOAD_VERSION)
+            .put("access_token", credentials.accessToken)
+            .put("refresh_token", credentials.refreshToken ?: JSONObject.NULL)
+            .put("access_token_expires_at", credentials.accessTokenExpiresAt?.toString() ?: JSONObject.NULL)
+            .put("refresh_token_expires_at", credentials.refreshTokenExpiresAt?.toString() ?: JSONObject.NULL)
+        saveEncryptedPayload(payload.toString())
+    }
+
+    @Synchronized
+    fun readCredentials(): GitHubOAuthCredentials? {
+        val payload = readEncryptedPayload() ?: return null
+        val json = JSONObject(payload)
+        require(json.optInt("version") == PAYLOAD_VERSION) {
+            "Unsupported stored GitHub credential format"
+        }
+        val accessToken = json.optString("access_token")
+        require(accessToken.isNotBlank() && accessToken != "null") {
+            "Stored GitHub credential does not contain an access token"
+        }
+        return GitHubOAuthCredentials(
+            accessToken = accessToken,
+            refreshToken = json.optString("refresh_token").takeUnless { it.isBlank() || it == "null" },
+            accessTokenExpiresAt = json.optString("access_token_expires_at")
+                .takeUnless { it.isBlank() || it == "null" }?.let(Instant::parse),
+            refreshTokenExpiresAt = json.optString("refresh_token_expires_at")
+                .takeUnless { it.isBlank() || it == "null" }?.let(Instant::parse)
+        )
+    }
+
+    @Synchronized
+    fun clear() {
+        check(preferences.edit().clear().commit()) {
+            "Could not clear stored GitHub credentials"
+        }
+        val keyStore = loadKeyStore()
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            keyStore.deleteEntry(KEY_ALIAS)
+        }
+    }
+
+    private fun saveEncryptedPayload(payload: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         cipher.updateAAD(ASSOCIATED_DATA)
-        val ciphertext = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
+        val ciphertext = cipher.doFinal(payload.toByteArray(StandardCharsets.UTF_8))
 
         val saved = preferences.edit()
             .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
@@ -40,8 +95,7 @@ class GitHubTokenStore(context: Context) {
         check(saved) { "Could not persist encrypted GitHub credentials" }
     }
 
-    @Synchronized
-    fun readAccessToken(): String? {
+    private fun readEncryptedPayload(): String? {
         val ivValue = preferences.getString(KEY_IV, null)
         val ciphertextValue = preferences.getString(KEY_CIPHERTEXT, null)
         if (ivValue == null && ciphertextValue == null) return null
@@ -61,26 +115,12 @@ class GitHubTokenStore(context: Context) {
         }
     }
 
-    @Synchronized
-    fun clear() {
-        check(preferences.edit().clear().commit()) {
-            "Could not clear stored GitHub credentials"
-        }
-        val keyStore = loadKeyStore()
-        if (keyStore.containsAlias(KEY_ALIAS)) {
-            keyStore.deleteEntry(KEY_ALIAS)
-        }
-    }
-
     private fun getOrCreateKey(): SecretKey {
         val keyStore = loadKeyStore()
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
 
-        val generator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            ANDROID_KEYSTORE
-        )
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
                 KEY_ALIAS,
@@ -112,6 +152,7 @@ class GitHubTokenStore(context: Context) {
         private const val KEY_SIZE_BITS = 256
         private const val GCM_TAG_BITS = 128
         private const val MAX_TOKEN_LENGTH = 8192
+        private const val PAYLOAD_VERSION = 1
         private val ASSOCIATED_DATA = "PEE_GITHUB_TOKEN_V1".toByteArray(StandardCharsets.UTF_8)
     }
 }
