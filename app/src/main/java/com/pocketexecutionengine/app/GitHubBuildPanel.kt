@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,8 @@ fun GitHubBuildPanel(
     var loading by remember { mutableStateOf(false) }
     var showRepositories by remember { mutableStateOf(false) }
     var showBranches by remember { mutableStateOf(false) }
+    var showSyncWarning by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
     var buildJob by remember { mutableStateOf<Job?>(null) }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
@@ -54,6 +58,60 @@ fun GitHubBuildPanel(
             credentials = AndroidGitHubCredentialRepository(tokenStore)
         )
         return GitHubActionsClient({ provider() })
+    }
+
+    if (showSyncWarning) {
+        AlertDialog(
+            onDismissRequest = { showSyncWarning = false },
+            title = { Text("Publish workspace to GitHub?") },
+            text = {
+                Text(
+                    "Eligible files from the PEE workspace will be committed to the selected branch. " +
+                        "Common build folders and credential-like filenames are excluded, but this is not a secret scanner. " +
+                        "Review your workspace before publishing. Existing remote files are preserved and are not deleted."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSyncWarning = false
+                        val repository = selectedRepository
+                        val branch = selectedBranch
+                        if (repository != null && branch != null) {
+                            syncing = true
+                            scope.launch {
+                                try {
+                                    val provider = GitHubAccessTokenProvider(
+                                        clientIdProvider = { clientId },
+                                        credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                    )
+                                    val result = withContext(Dispatchers.IO) {
+                                        GitHubWorkspacePublisher({ provider() }).publish(
+                                            File(App.instance.filesDir, "pee-workspace"),
+                                            repository.fullName,
+                                            branch.name
+                                        )
+                                    }
+                                    buildStatus =
+                                        "Workspace published: ${result.fileCount} files, ${result.totalBytes} bytes\n" +
+                                            "Commit: ${result.commitSha}"
+                                    onStatus(buildStatus)
+                                } catch (error: Exception) {
+                                    buildStatus = "Workspace publish failed: ${error.message ?: error::class.java.simpleName}"
+                                    onStatus(buildStatus)
+                                } finally {
+                                    syncing = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !syncing && buildJob == null
+                ) { Text("Publish workspace") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSyncWarning = false }) { Text("Cancel") }
+            }
+        )
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -167,6 +225,11 @@ fun GitHubBuildPanel(
                 style = MaterialTheme.typography.bodySmall
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { showSyncWarning = true },
+                    enabled = connected && !syncing && buildJob == null &&
+                        selectedRepository != null && selectedBranch != null
+                ) { Text(if (syncing) "Publishing…" else "Sync workspace") }
                 Button(
                     onClick = {
                         val repository = selectedRepository ?: return@Button
@@ -221,7 +284,7 @@ fun GitHubBuildPanel(
                             }
                         }
                     },
-                    enabled = connected && buildJob == null && !loading &&
+                    enabled = connected && buildJob == null && !loading && !syncing &&
                         selectedRepository != null && selectedBranch != null
                 ) { Text(if (buildJob != null) "Build running…" else "Build and test") }
                 OutlinedButton(
