@@ -6,6 +6,8 @@ file operations are constrained to that directory.
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import os
+import sys
 import threading
 import traceback
 
@@ -23,6 +25,9 @@ def configure_workspace(path: str) -> str:
     with _lock:
         _workspace = root
         _namespace["WORKSPACE"] = str(root)
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        os.chdir(root)
     return str(root)
 
 
@@ -80,9 +85,11 @@ def run_code(source: str) -> str:
     stdout, stderr = StringIO(), StringIO()
     with _lock:
         try:
+            if _workspace is not None:
+                os.chdir(_workspace)
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 exec(compile(source, "<editor>", "exec"), _namespace, _namespace)
-        except Exception:
+        except BaseException:
             traceback.print_exc(file=stderr)
     out, err = stdout.getvalue(), stderr.getvalue()
     if err:
