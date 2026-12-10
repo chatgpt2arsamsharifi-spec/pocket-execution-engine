@@ -43,6 +43,8 @@ fun GitHubBuildPanel(
     var selectedRepository by remember { mutableStateOf<GitHubRepository?>(null) }
     var selectedBranch by remember { mutableStateOf<GitHubBranch?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var showRepositories by remember { mutableStateOf(false) }
+    var showBranches by remember { mutableStateOf(false) }
     var buildJob by remember { mutableStateOf<Job?>(null) }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
@@ -71,6 +73,8 @@ fun GitHubBuildPanel(
                         try {
                             val found = withContext(Dispatchers.IO) { client().listAccessibleRepositories() }
                             repositories = found
+                            showRepositories = false
+                            showBranches = false
                             if (selectedRepository == null) {
                                 selectedRepository = found.firstOrNull {
                                     it.fullName.equals("minabeygani3-cmd/pocket-execution-engine", ignoreCase = true)
@@ -94,12 +98,18 @@ fun GitHubBuildPanel(
             ) { Text(if (loading) "Loading repositories…" else "Load repositories") }
 
             if (repositories.isNotEmpty()) {
-                Text("Repositories", style = MaterialTheme.typography.labelLarge)
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
+                OutlinedButton(
+                    onClick = { showRepositories = !showRepositories },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading && buildJob == null
+                ) { Text(if (showRepositories) "Hide repositories" else "Choose repository (${repositories.size} loaded)") }
+                if (showRepositories) LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
                     items(repositories, key = { it.fullName }) { repository ->
                         OutlinedButton(
                             onClick = {
                                 selectedRepository = repository
+                                showRepositories = false
+                                showBranches = true
                                 selectedBranch = null
                                 branches = emptyList()
                                 loading = true
@@ -132,8 +142,12 @@ fun GitHubBuildPanel(
             }
 
             if (branches.isNotEmpty()) {
-                Text("Branches", style = MaterialTheme.typography.labelLarge)
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)) {
+                OutlinedButton(
+                    onClick = { showBranches = !showBranches },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading && buildJob == null
+                ) { Text(if (showBranches) "Hide branches" else "Choose branch (${branches.size} loaded)") }
+                if (showBranches) LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)) {
                     items(branches, key = { it.name }) { branch ->
                         OutlinedButton(
                             onClick = { selectedBranch = branch },
