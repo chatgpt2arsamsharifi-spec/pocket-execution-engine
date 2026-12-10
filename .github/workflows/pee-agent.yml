@@ -6,7 +6,6 @@ on:
       - "foundation/**"
     paths:
       - ".pee/request.json"
-      - "pee-scripts/**"
       - ".github/workflows/pee-agent.yml"
   workflow_dispatch:
 
