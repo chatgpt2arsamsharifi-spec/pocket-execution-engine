@@ -85,6 +85,17 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
         run: gradle --no-daemon :app:testDebugUnitTest
 
+      - name: Run Android Keystore instrumented tests
+        if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: gradle --no-daemon :app:connectedDebugAndroidTest
+
       - name: Upload build and test reports
         if: always()
         uses: actions/upload-artifact@v4
