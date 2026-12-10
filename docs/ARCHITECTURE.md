@@ -54,6 +54,12 @@ The model does not run inside the Android process. Model inference is remote; Py
 - When authorized, use the Responses API tool-calling loop: send model input and tool definitions, receive function calls, validate and execute them locally, return tool outputs, and continue until the model finishes.
 - Preserve request IDs, tool-call IDs, conversation state, execution IDs, and error state explicitly.
 
+## ChatGPT-callable PEE transport boundary
+
+The built-in ChatGPT Data Analysis runtime is OpenAI-managed; an Android app cannot attach its local interpreter to that internal runtime. To make PEE tools directly callable by ChatGPT, a supported remote MCP/tool connection is required. The current Free account does not provide Developer Mode/custom MCP connections, so do not build a hosted relay or claim direct ChatGPT tool availability until the account/surface supports it. See [ADR 0005](decisions/0005-chatgpt-callable-pee-tool.md).
+
+For immediate execution, GitHub Actions is the Android build worker. PEE will need a separate, user-authorized GitHub integration to sync project files, trigger fixed workflow operations, poll results, and retrieve APK/report artifacts. GitHub authorization is not ChatGPT authorization.
+
 ## Initial local tool contract
 
 Start with a narrow, typed allowlist:
