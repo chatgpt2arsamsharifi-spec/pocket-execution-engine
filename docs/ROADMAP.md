@@ -38,6 +38,19 @@
 - [ ] Reproducible release workflow
 - [ ] APK and source archive publication
 
-## Milestone rule
+## Phase 5: Automatic ChatGPT bridge (no per-task manual transfer)
+- [ ] Implement versioned task/result queue contract (ADR 0002)
+- [ ] Implement least-privilege GitHub OAuth/PKCE authorization
+- [ ] Implement foreground adaptive polling with ETag and rate-limit backoff
+- [ ] Implement task claim, idempotency, expiry, cancellation, and recovery
+- [ ] Implement result manifests and resumable artifact upload
+- [ ] Add optional FCM wake-up relay through a short GitHub Actions workflow
+- [ ] Keep polling functional when FCM/Actions are disabled
+- [ ] Verify ChatGPT can enqueue tasks and read results through the connected GitHub integration
+- [ ] Complete physical-device end-to-end test matrix
 
+## Milestone rule
 A task is complete only when its code is committed and the relevant checks have passed. Features that require physical-device validation remain explicitly marked as unverified until tested on hardware.
+
+## Bridge rule
+GitHub is an optional transport dependency for remote ChatGPT communication, never the local execution engine. Local execution must remain available during GitHub outages. No task is marked end-to-end complete until the full ChatGPT -> PEE -> ChatGPT loop has been tested on a physical Android device.
