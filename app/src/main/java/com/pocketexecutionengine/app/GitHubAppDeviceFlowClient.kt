@@ -81,9 +81,11 @@ class GitHubAppDeviceFlowClient(
 
     fun pollForAuthorization(
         clientId: String,
-        authorization: GitHubDeviceAuthorization
+        authorization: GitHubDeviceAuthorization,
+        currentIntervalSeconds: Long = authorization.intervalSeconds
     ): GitHubDevicePollResult {
         validateClientId(clientId)
+        require(currentIntervalSeconds in 1..MAX_POLL_INTERVAL_SECONDS) { "Invalid polling interval" }
         if (!Instant.now().isBefore(authorization.expiresAt)) return GitHubDevicePollResult.Expired
         require(authorization.deviceCode.matches(Regex("[A-Fa-f0-9]{40}"))) {
             "Invalid device authorization state"
@@ -114,7 +116,7 @@ class GitHubAppDeviceFlowClient(
             return when (error) {
                 "authorization_pending" -> GitHubDevicePollResult.Pending
                 "slow_down" -> GitHubDevicePollResult.SlowDown(
-                    (authorization.intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS)
+                    (currentIntervalSeconds + SLOW_DOWN_INCREMENT_SECONDS)
                         .coerceAtMost(MAX_POLL_INTERVAL_SECONDS)
                 )
                 "expired_token" -> GitHubDevicePollResult.Expired
