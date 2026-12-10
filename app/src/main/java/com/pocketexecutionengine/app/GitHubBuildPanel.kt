@@ -292,12 +292,13 @@ fun GitHubBuildPanel(
                     onClick = {
                         val repository = selectedRepository ?: return@Button
                         val branch = selectedBranch ?: return@Button
+                        val operation = selectedBuildOperation
                         buildJob = scope.launch {
                             try {
-                                buildStatus = "Dispatching build_and_test for ${repository.fullName}@${branch.name}…"
+                                buildStatus = "Dispatching ${operation.wireValue} for ${repository.fullName}@${branch.name}…"
                                 val api = client()
                                 val receipt = withContext(Dispatchers.IO) {
-                                    api.dispatchBuild(repository.fullName, branch.name, selectedBuildOperation)
+                                    api.dispatchBuild(repository.fullName, branch.name, operation)
                                 }
                                 buildStatus = "Accepted. Request ID: ${receipt.requestId}. Finding workflow run…"
                                 var run: GitHubWorkflowRun? = null
@@ -329,7 +330,7 @@ fun GitHubBuildPanel(
                                     }
                                     buildStatus = "Run #${finished.id}: ${finished.conclusion ?: "completed"}\n$details\n${finished.htmlUrl}"
                                     onStatus(buildStatus)
-                                    if (finished.conclusion == "success" && selectedBuildOperation != BuildOperation.RUN_TESTS) {
+                                    if (finished.conclusion == "success" && operation != BuildOperation.RUN_TESTS) {
                                         val artifact = withContext(Dispatchers.IO) {
                                             api.getRunArtifacts(repository.fullName, finished.id)
                                                 .firstOrNull {
