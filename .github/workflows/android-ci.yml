@@ -88,6 +88,8 @@ jobs:
       - name: Run Android Keystore instrumented tests
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
         uses: ReactiveCircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 35
           target: google_apis
