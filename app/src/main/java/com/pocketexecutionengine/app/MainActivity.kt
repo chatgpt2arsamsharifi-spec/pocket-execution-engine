@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +70,7 @@ private fun ExecutionScreen() {
     var exporting by remember { mutableStateOf(false) }
     var pendingArchive by remember { mutableStateOf<File?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var showImportWarning by remember { mutableStateOf(false) }
 
     val saveArchiveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -130,7 +133,7 @@ private fun ExecutionScreen() {
                             File(App.instance.filesDir, "pee-workspace")
                         )
                     }
-                    output = "Project imported successfully.\\nFiles: ${result.fileCount}\\nExpanded size: ${result.uncompressedBytes} bytes"
+                    output = "Project imported successfully.\nFiles: ${result.fileCount}\nExpanded size: ${result.uncompressedBytes} bytes"
                 } catch (error: Exception) {
                     output = "Import failed: " + (error.message ?: error::class.java.simpleName)
                 } finally {
@@ -140,7 +143,8 @@ private fun ExecutionScreen() {
             }
         }
     }
-\n    LaunchedEffect(Unit) {
+
+    LaunchedEffect(Unit) {
         try {
             workspacePath = withContext(Dispatchers.IO) {
                 if (!Python.isStarted()) Python.start(AndroidPlatform(App.instance))
@@ -156,6 +160,35 @@ private fun ExecutionScreen() {
             output = "Runtime initialization failed:\n" +
                 (error.message ?: error::class.java.simpleName)
         }
+    }
+
+
+    if (showImportWarning) {
+        AlertDialog(
+            onDismissRequest = { showImportWarning = false },
+            title = { Text("Replace current workspace?") },
+            text = {
+                Text(
+                    "Importing a ZIP replaces the entire current PEE workspace. " +
+                        "Export your current project first if you need to keep it."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showImportWarning = false
+                        importArchiveLauncher.launch(
+                            arrayOf("application/zip", "application/octet-stream")
+                        )
+                    }
+                ) { Text("Choose ZIP") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportWarning = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Column(
@@ -287,7 +320,7 @@ private fun ExecutionScreen() {
         ) { Text(if (exporting) "Preparing ZIP…" else "Export project ZIP") }
 
         OutlinedButton(
-            onClick = { importArchiveLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            onClick = { showImportWarning = true },
             enabled = runtimeReady && !running && !exporting && !importing
         ) { Text(if (importing) "Importing ZIP…" else "Import project ZIP") }
         Text("Console", style = MaterialTheme.typography.titleMedium)
