@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pee.local/schemas/peelink-task-v1.schema.json",
+  "title": "PEE Link Task v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "task_id",
+    "idempotency_key",
+    "created_at",
+    "expires_at",
+    "operation_type",
+    "project_reference",
+    "input_manifest",
+    "execution_steps",
+    "requested_tests",
+    "output_requirements",
+    "permission_manifest",
+    "retry_policy"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "operation_type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,63}$"
+    },
+    "project_reference": {
+      "type": "object"
+    },
+    "input_manifest": {
+      "type": "object"
+    },
+    "execution_steps": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object"
+      }
+    },
+    "requested_tests": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object"
+      }
+    },
+    "output_requirements": {
+      "type": "object"
+    },
+    "permission_manifest": {
+      "type": "object"
+    },
+    "retry_policy": {
+      "type": "object"
+    }
+  }
+}
