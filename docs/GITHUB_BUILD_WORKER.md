@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-`GitHubActionsClient` is a narrow Android-side REST client for the repository's existing `android-ci.yml` workflow. It supports only the fixed operations:
+`GitHubActionsClient` is a narrow Android-side REST client for GitHub repository discovery and the repository's existing `android-ci.yml` workflow. It can list repositories visible to the authorized user (including private repositories when the granted installation/user permissions allow it), list branches for a selected repository, and supports only the fixed build operations:
 
 - `build_apk`
 - `run_tests`
@@ -35,7 +35,7 @@ The selected GitHub authorization must be able to access the chosen repository a
 5. PEE reads run status, job status, and bounded step details.
 6. PEE retrieves only artifacts belonging to that exact run.
 
-The project upload/synchronization, repository and branch picker, workflow dispatch UI, artifact download, bounded log presentation, retry strategy, and end-to-end build lifecycle are not yet implemented. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
+The repository/branch picker UI, project upload/synchronization, workflow dispatch UI, artifact download, bounded log presentation, retry strategy, and end-to-end build lifecycle are not yet implemented. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
 
 ## Security and reliability
 
