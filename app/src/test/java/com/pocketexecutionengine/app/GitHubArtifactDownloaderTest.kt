@@ -49,8 +49,9 @@ class GitHubArtifactDownloaderTest {
     @Test
     fun downloadsAndExtractsApkWithoutForwardingBearerTokenToRedirectHost() {
         val archive = zip(
-            "app-debug.apk" to byteArrayOf(1, 2, 3, 4),
-            "build-info.json" to """{"run_id":"42"}""".toByteArray()
+            "app/build/outputs/" to byteArrayOf(),
+            "app/build/outputs/apk/debug/app-debug.apk" to byteArrayOf(1, 2, 3, 4),
+            "app/build/outputs/pee/build-info.json" to """{"run_id":"42"}""".toByteArray()
         )
         val transport = FakeTransport(archive)
         val result = GitHubArtifactDownloader({ "secret-token" }, transport)
@@ -66,9 +67,10 @@ class GitHubArtifactDownloaderTest {
         assertEquals("https://objects.example.test/signed-artifact", transport.calls.last().first)
         assertNull(transport.calls.last().second)
         assertEquals(1, result.apkFiles.size)
-        assertEquals("app-debug.apk", result.apkFiles.single().name)
+        assertEquals("app/build/outputs/apk/debug/app-debug.apk", result.apkFiles.single().relativeTo(result.extractedDirectory).invariantSeparatorsPath)
         assertTrue(result.apkFiles.single().exists())
         assertEquals(1, result.metadataFiles.size)
+        assertEquals("app/build/outputs/pee/build-info.json", result.metadataFiles.single().relativeTo(result.extractedDirectory).invariantSeparatorsPath)
         assertEquals("""{"run_id":"42"}""", result.metadataFiles.single().readText())
     }
 
