@@ -7,6 +7,11 @@ on:
     paths:
       - ".pee/request.json"
       - ".github/workflows/pee-agent.yml"
+  pull_request:
+    paths:
+      - ".pee/request.json"
+      - "pee-scripts/**"
+      - ".github/workflows/pee-agent.yml"
   workflow_dispatch:
 
 permissions:
