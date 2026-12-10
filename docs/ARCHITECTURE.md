@@ -1,83 +1,100 @@
-# Initial Architecture
+# Architecture
 
-## Product boundary
+## Purpose and product boundary
 
-PEE is a standalone Android application that provides a practical Python development and execution environment on the device. It is not a Termux frontend, browser wrapper, or remote execution client. The app owns its UI, workspace, interpreter lifecycle, and local files.
+PEE is an internal tool for the owner's software-development workflow. It is not a public product, a multi-user service, or a general-purpose AI application.
 
-A key product capability is an AI agent that can operate the local environment through explicit tools. The model plans and requests actions; the Android application is the tool host that validates requests, executes them locally, and returns results.
+The purpose is to let the ChatGPT assistant use a local Android execution environment during software development. The assistant should be able to inspect a project, edit files, run code and tests, receive real results, and iterate without requiring the user to manually transfer files and outputs.
 
-## Proposed layers
+## Core separation
+
+- **ChatGPT model:** plans work, reasons about project changes, writes code, and requests tools.
+- **PEE Android app:** hosts the local tools, validates each request, operates on the selected workspace, executes Python locally, and returns structured results.
+- **User:** owns the device and project, and retains approval authority for sensitive or destructive operations.
+
+The model does not run inside the Android process. Model inference is remote; Python execution and workspace operations are local. The connected model session is separate from the user's current ChatGPT conversation and does not inherit its history or memory automatically.
+
+## Application layers
 
 ### 1. Android presentation
-- Kotlin and Jetpack Compose
-- Workspace/project screen, editor, console, execution status, and settings
-- ViewModels expose immutable UI state
-- No interpreter, file I/O, or network work on the main thread
+- Kotlin and Jetpack Compose.
+- Minimal operational UI: connection state, selected workspace, tool activity, execution status, and logs.
+- The app should require little routine interaction once configured.
+- No interpreter, file I/O, or network work on the main thread.
 
 ### 2. Application/domain layer
-- Project and file operations
-- Run requests and execution-session models
-- Output, error, and execution-state events
-- Cancellation and timeout policy
-- Runtime capability reporting
-- Tool-call validation and permission/confirmation policy
+- Workspace and file operations.
+- Execution-session lifecycle and run requests.
+- Structured tool-call validation and dispatch.
+- Tool activity, confirmation policy, timeout, cancellation, and error models.
+- Explicit connection and authorization state.
 
 ### 3. Python runtime adapter
-- A narrow Kotlin interface around the embedded interpreter
-- Interpreter initialization and shutdown
-- Script execution on a dedicated worker
-- Standard output/error capture
-- Explicit working-directory and import-path handling
-- Runtime-specific implementation kept behind the adapter
+- Narrow Kotlin interface around the embedded interpreter.
+- Interpreter initialization and shutdown.
+- Script execution on a dedicated worker.
+- Separate stdout/stderr capture and structured exception reporting.
+- Explicit working directory and import-path handling.
+- Runtime-specific implementation isolated behind the adapter.
 
 ### 4. Workspace/storage
-- App-private workspace as the reliable default
-- Project creation, file listing, rename, delete, and persistence
-- Android Storage Access Framework for user-selected import/export locations
-- No broad storage permission unless a verified feature requires it
+- App-private workspace as the reliable default.
+- Project creation and file listing/read/write/rename/delete.
+- Android Storage Access Framework for user-selected import/export.
+- Tool operations must remain inside the selected workspace unless the user explicitly grants access to another location.
+- No broad storage permission unless a verified feature requires it.
 
-### 5. Agent integration layer
-- First integration target: OpenAI through the official Responses API
-- Define application-run function tools that expose narrow local capabilities, for example: list project files, read a file, write a file, run Python, and retrieve execution output
-- The model may request a tool call, but the Android app owns execution and returns the tool result to the model
-- Implement the full request/tool-call/result loop, including multiple sequential tool calls
-- Keep conversation state, tool-call IDs, request status, and errors explicit
-- Later provider adapters may implement equivalent tool-calling behavior for other model providers
-- Model/network failure must not disable local Python functionality
+### 5. ChatGPT connection and agent loop
+- ChatGPT is the only intended model provider for the initial implementation.
+- Investigate the official Sign in with ChatGPT open-source OAuth flow and the Responses API scopes.
+- Use the user's own ChatGPT account. Do not build multi-user account management or provider selection for this project.
+- Do not use an API key, shared backend credential, account password, browser cookie, or session scraping as a substitute.
+- The Free plan is a known eligibility risk: current OpenAI documentation names eligible Plus and Pro users for ChatGPT-plan inference. Connection must be tested for the actual granted scope and entitlement; identity sign-in alone is not sufficient.
+- If the account does not receive the required inference scope, report that limitation and keep local PEE tools functional without pretending the model bridge works.
+- When authorized, use the Responses API tool-calling loop: send model input and tool definitions, receive function calls, validate and execute them locally, return tool outputs, and continue until the model finishes.
+- Preserve request IDs, tool-call IDs, conversation state, execution IDs, and error state explicitly.
 
-The agent is not the Python runtime. Python runs inside the Android app; model inference happens through the configured provider API. A ChatGPT consumer subscription does not automatically grant API access. Do not scrape consumer apps, reuse browser session cookies, or ask users to paste account passwords.
+## Initial local tool contract
 
-API credentials must not be hard-coded in the APK or committed to source control. Prefer a small authenticated backend for shared credentials. If a personal-key mode is later offered, explain its risks and store the key using Android Keystore-backed protection where feasible. Never silently upload workspace contents: tool access should be scoped, visible, and controlled by the user.
+Start with a narrow, typed allowlist:
 
-## Tool boundary and safeguards
+- `list_workspace_files`: list files under the selected workspace.
+- `read_workspace_file`: read a bounded file path and return text or a clear encoding error.
+- `write_workspace_file`: create or replace a file under the selected workspace.
+- `run_python`: execute Python in the selected workspace and return an execution ID plus structured status/output.
+- `get_execution_result`: retrieve output and final state for an execution ID.
 
-- Start with a small allowlist of tools and strict argument schemas.
-- Scope file operations to the app workspace; require explicit user selection for external locations.
-- Show the user which local action the agent is requesting.
-- Require confirmation for destructive operations and external sharing.
-- Apply execution time/resource limits and implement real cancellation before exposing a Stop action.
-- Do not expose arbitrary device shell access as a general-purpose tool.
-- Return structured results, stdout, stderr, exit/error state, and truncation metadata.
+Add directory creation, rename, delete, test runners, and build tools only after the initial boundary is reliable. Do not expose arbitrary Android shell access as a general-purpose tool.
+
+## Tool safety and reliability
+
+- Validate tool names, argument types, path normalization, file size, and workspace boundaries.
+- Reject path traversal and symlink escapes.
+- Apply bounded reads, output truncation metadata, and execution time/resource limits.
+- Require confirmation for destructive file operations and any access outside the selected workspace.
+- Keep an append-only local activity record sufficient to diagnose tool requests and results without logging credentials or unnecessary project contents.
+- Implement actual cancellation semantics before exposing a Stop action.
+- Recover cleanly from app backgrounding, process recreation, network loss, and model request failures.
+- Never silently upload workspace contents; only the specific context needed for a model request should be sent.
+
+## Authentication security
+
+- Use system-browser OAuth with PKCE and a loopback callback as specified by the official open-source flow.
+- Generate and validate fresh state, nonce, and PKCE values for each authorization attempt.
+- Validate the ID-token signature, issuer, audience, expiry, nonce, and account identity.
+- Require the granted `chatgpt.tokens.use.direct` scope before attempting ChatGPT-plan inference.
+- Persist the issued client ID and rotating refresh credentials only after successful validation.
+- Store credentials in app-private storage protected with Android Keystore-backed encryption.
+- Never log tokens, authorization codes, or credential payloads.
 
 ## Runtime decision
 
-Chaquopy 17.2.0 with Python 3.13 is the current proof-of-concept candidate. It remains a candidate until build, runtime, output-capture, and device checks pass. Keep the runtime behind the adapter so it can be replaced if evidence requires it.
+Chaquopy 17.2.0 with Python 3.13 remains the proof-of-concept candidate. It is not a production commitment until build, execution, output capture, lifecycle, package compatibility, and device checks pass.
 
-## Execution safety and lifecycle
+## Quality gates
 
-- Never execute user code on the Android main thread.
-- Represent idle, initializing, running, completed, and failed states explicitly.
-- Do not expose a Stop control until interruption semantics are implemented and tested.
-- Keep interpreter state and output handling predictable across consecutive runs.
-- Treat arbitrary Python code as capable of consuming substantial time and memory; execution limits and recovery behavior need explicit design.
-
-## Build and quality
-
-- Unit tests cover domain logic and runtime-adapter contracts.
-- Instrumentation tests cover Android integration.
-- Release signing material and API credentials must never be committed.
-- CI artifacts are evidence of a build, not proof of device compatibility.
-
-## Initial package direction
-
-Application ID: `com.pocketexecutionengine.app`
+- Unit tests for path validation, tool schemas, state transitions, and structured result serialization.
+- Runtime tests for execution, stdout/stderr, exceptions, and persistent interpreter behavior.
+- Instrumentation tests for Android lifecycle, workspace access, and OAuth callback handling.
+- CI build and tests must pass before merging.
+- Device compatibility claims require physical-device testing.
