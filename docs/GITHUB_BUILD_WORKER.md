@@ -18,7 +18,7 @@ The client receives a token through an injected provider. No token is hard-coded
 
 `GitHubTokenStore` now persists an access token only as AES-GCM ciphertext in app-private preferences. Its AES-256 key is generated and retained by Android Keystore; the stored IV and ciphertext are authenticated with a versioned associated-data value. The store supports save, read, and clear, and an Android instrumented test checks round-trip behavior, plaintext absence, and clearing. This protects the credential at rest but does not protect it from a compromised app process or a device owner with control of the running app.
 
-`GitHubAppDeviceFlowClient` now implements GitHub App Device Flow request, polling-state parsing, slow-down interval handling, and refresh-token exchange. The client accepts an optional repository ID restriction and rejects any verification URL other than the fixed official GitHub device page. The Android UI that displays the code, opens that page, polls at the required interval, saves credentials, and supports disconnect is still unfinished. Device Flow must be enabled in the GitHub App registration before this can work.
+`GitHubAppDeviceFlowClient` implements GitHub App Device Flow request, polling-state parsing, slow-down interval handling, and refresh-token exchange. The client accepts an optional repository ID restriction and rejects any verification URL other than the fixed official GitHub device page. The Android UI now accepts the public Client ID, requests a device code, opens the fixed GitHub verification page, displays the user code, polls at the server-provided interval, persists approved credentials, and supports disconnect/credential clearing. Cancellation is handled explicitly. Device Flow must be enabled in the GitHub App registration before authorization can work. The UI does not yet dispatch builds or select repositories.
 
 The native app does not ship a GitHub App private key or client secret. Device Flow is being used as the public-client authorization path; the eventual UI must clearly identify the GitHub App and show the fixed official verification URL to reduce phishing confusion.
 
@@ -35,7 +35,7 @@ The selected GitHub authorization must be able to access the chosen repository a
 5. PEE reads run status, job status, and bounded step details.
 6. PEE retrieves only artifacts belonging to that exact run.
 
-The full upload, artifact-download, retry, and cancellation lifecycle is not yet implemented. Until those steps are complete and tested on a physical Android device, this is a build-worker client foundation, not a finished end-to-end integration.
+The project upload/synchronization, repository and branch picker, workflow dispatch UI, artifact download, bounded log presentation, retry strategy, and end-to-end build lifecycle are not yet implemented. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
 
 ## Security and reliability
 
