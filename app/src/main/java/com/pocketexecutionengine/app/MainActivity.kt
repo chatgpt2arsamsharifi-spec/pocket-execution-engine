@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
 @androidx.compose.runtime.Composable
 private fun ExecutionScreen() {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var source by remember {
         mutableStateOf(
             "print(\"Hello from Pocket Execution Engine!\")\n" +
@@ -80,7 +82,7 @@ private fun ExecutionScreen() {
             scope.launch {
                 output = try {
                     withContext(Dispatchers.IO) {
-                        val target = contentResolver.openOutputStream(destination)
+                        val target = context.contentResolver.openOutputStream(destination)
                             ?: throw IllegalStateException("Could not open selected destination")
                         target.use { sink -> FileInputStream(archive).use { input -> input.copyTo(sink) } }
                         "Saved project ZIP.\n${archive.length()} bytes."
@@ -217,7 +219,7 @@ private fun ExecutionScreen() {
                     try {
                         val result = withContext(Dispatchers.IO) {
                             val root = File(App.instance.filesDir, "pee-workspace")
-                            val archiveDir = File(cacheDir, "pee-exports")
+                            val archiveDir = File(context.cacheDir, "pee-exports")
                             if (!archiveDir.exists() && !archiveDir.mkdirs()) {
                                 throw IllegalStateException("Could not create temporary export directory")
                             }
