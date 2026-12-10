@@ -42,9 +42,13 @@ class GitHubAppDeviceFlowClientTest {
     fun slowDownIncreasesPollingIntervalByFiveSeconds() {
         val transport = FakeTransport(GitHubHttpResponse(200, """{"error":"slow_down"}"""))
         val result = GitHubAppDeviceFlowClient(transport)
-            .pollForAuthorization("Iv1.clientId123", validAuthorization(interval = 5))
+            .pollForAuthorization(
+                "Iv1.clientId123",
+                validAuthorization(interval = 5),
+                currentIntervalSeconds = 10
+            )
 
-        assertEquals(GitHubDevicePollResult.SlowDown(10), result)
+        assertEquals(GitHubDevicePollResult.SlowDown(15), result)
     }
 
     @Test
