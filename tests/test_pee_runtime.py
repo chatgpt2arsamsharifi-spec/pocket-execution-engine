@@ -34,6 +34,10 @@ class WorkspaceRuntimeTests(unittest.TestCase):
         self.assertEqual(run_code("answer = 41"), "(no output)")
         self.assertIn("42", run_code("print(answer + 1)"))
 
+    def test_relative_file_io_uses_workspace(self):
+        run_code("open('created.txt', 'w').write('local')")
+        self.assertEqual(read_file("created.txt"), "local")
+
 
 if __name__ == "__main__":
     unittest.main()
