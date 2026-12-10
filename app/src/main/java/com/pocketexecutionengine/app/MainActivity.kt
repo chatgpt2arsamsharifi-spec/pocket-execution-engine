@@ -342,6 +342,11 @@ private fun ExecutionScreen() {
                 Text(githubAuthStatus, style = MaterialTheme.typography.bodySmall)
             }
         }
+        GitHubBuildPanel(
+            connected = githubConnected,
+            clientId = githubClientId,
+            onStatus = { output = it }
+        )
         OutlinedTextField(
             value = filePath,
             onValueChange = { filePath = it },
