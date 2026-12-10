@@ -54,6 +54,7 @@ private fun ExecutionScreen() {
                 "for i in range(3):\n    print(\"Run\", i + 1)"
         )
     }
+    var filePath by remember { mutableStateOf("main.py") }
     var output by remember { mutableStateOf("Python runtime is starting…") }
     var running by remember { mutableStateOf(false) }
     var runtimeReady by remember { mutableStateOf(false) }
@@ -89,6 +90,13 @@ private fun ExecutionScreen() {
         )
         Text("Workspace: " + if (runtimeReady) "Ready" else "Preparing", style = MaterialTheme.typography.labelSmall)
         OutlinedTextField(
+            value = filePath,
+            onValueChange = { filePath = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Workspace file path (e.g. app/src/main/java/MainActivity.kt)") }
+        )
+        OutlinedTextField(
             value = source,
             onValueChange = { source = it },
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -114,11 +122,13 @@ private fun ExecutionScreen() {
                         running = false
                     }
                 },
-                enabled = runtimeReady && !running
-            ) { Text(if (running) "Running…" else "Run") }
-            OutlinedButton(onClick = { source = "" }, enabled = !running) {
-                Text("Clear")
-            }
+                enabled = runtimeReady && !running && filePath.endsWith(".py", ignoreCase = true)
+            ) { Text(if (running) "Running…" else "Run Python") }
+            OutlinedButton(
+                onClick = { output = "Kotlin source editing is supported. Kotlin compilation/execution is being added as a separate toolchain; it is not falsely routed through Python." },
+                enabled = runtimeReady && !running && filePath.endsWith(".kt", ignoreCase = true)
+            ) { Text("Kotlin status") }
+            OutlinedButton(onClick = { source = "" }, enabled = !running) { Text("Clear") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -127,32 +137,32 @@ private fun ExecutionScreen() {
                         output = try {
                             withContext(Dispatchers.IO) {
                                 Python.getInstance().getModule("pee_runtime")
-                                    .callAttr("write_file", "main.py", source).toString()
+                                    .callAttr("write_file", filePath, source).toString()
                             }
-                            "Saved main.py to workspace.\n$workspacePath"
+                            "Saved $filePath to workspace.\n$workspacePath"
                         } catch (error: Exception) {
                             "Save failed: ${error.message}"
                         }
                     }
                 },
                 enabled = runtimeReady && !running
-            ) { Text("Save main.py") }
+            ) { Text("Save file") }
             OutlinedButton(
                 onClick = {
                     scope.launch {
                         try {
                             source = withContext(Dispatchers.IO) {
                                 Python.getInstance().getModule("pee_runtime")
-                                    .callAttr("read_file", "main.py").toString()
+                                    .callAttr("read_file", filePath).toString()
                             }
-                            output = "Loaded main.py from workspace."
+                            output = "Loaded $filePath from workspace."
                         } catch (error: Exception) {
                             output = "Open failed: ${error.message}"
                         }
                     }
                 },
                 enabled = runtimeReady && !running
-            ) { Text("Open main.py") }
+            ) { Text("Open file") }
             OutlinedButton(
                 onClick = {
                     scope.launch {
