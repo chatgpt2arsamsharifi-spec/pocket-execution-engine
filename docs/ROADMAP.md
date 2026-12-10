@@ -1,62 +1,64 @@
 # Roadmap
 
-## Phase 0: Foundation
-- [x] Create private repository
-- [x] Establish product boundary and initial architecture
-- [x] Select an embedded Python proof-of-concept candidate
-- [x] Create the first native Android scaffold and CI workflow
-- [ ] Pass CI build and automated tests
+PEE is an internal development tool for the owner's software projects. The goal is to let the ChatGPT assistant use local files, execution, and test tools without routine manual file transfer. This is not a public product roadmap.
+
+## Phase 0: Foundation and quality gate
+- [x] Create private repository.
+- [x] Establish Android-native architecture.
+- [x] Select an embedded Python proof-of-concept candidate.
+- [x] Create the first Android scaffold and CI workflow.
+- [ ] Fix the current unit-test compilation failure.
+- [ ] Pass CI build and automated tests.
+- [ ] Keep PR #2 unmerged until its checks pass.
 
 ## Phase 1: Prove local Python execution
-- [ ] Build and install the app
-- [ ] Initialize embedded Python reliably
-- [ ] Execute basic scripts and expressions
-- [ ] Capture stdout and stderr separately
-- [ ] Display syntax and runtime errors clearly
-- [ ] Verify persistent interpreter behavior across runs
-- [ ] Verify app backgrounding, foregrounding, and process recreation
-- [ ] Record tested Android versions and ABIs
+- [ ] Build and install the app.
+- [ ] Initialize embedded Python reliably.
+- [ ] Execute basic scripts and expressions.
+- [ ] Capture stdout and stderr separately.
+- [ ] Return structured syntax/runtime errors.
+- [ ] Verify persistent interpreter behavior across runs.
+- [ ] Verify backgrounding, foregrounding, and process recreation.
+- [ ] Record tested Android versions, ABIs, and APK size.
 
-## Phase 2: Core Python workspace
-- [ ] Create, open, rename, and delete projects
-- [ ] File browser with folders and common file operations
-- [ ] Editor with line numbers, indentation, and basic syntax highlighting
-- [ ] Run controls and explicit execution states
-- [ ] Console with stdout/stderr distinction and clear/copy actions
-- [ ] Save and restore editor contents
-- [ ] Import/export through Android document picker
+## Phase 2: Workspace and file operations
+- [ ] Create and open a workspace.
+- [ ] File tree with bounded list/read/write operations.
+- [ ] Create folders and files.
+- [ ] Save and restore project files.
+- [ ] Import/export through Android document picker.
+- [ ] Enforce workspace path boundaries and path-traversal tests.
+- [ ] Add project snapshots or recovery checkpoints before bulk edits.
 
-## Phase 3: Make the local environment an AI tool
-- [ ] Define a narrow local tool contract and strict argument schemas
-- [ ] Implement local tools for listing, reading, and writing workspace files
-- [ ] Implement a local Python execution tool and structured result format
-- [ ] Add the OpenAI Responses API client and conversation handling
-- [ ] Implement the complete function-call / local-execution / tool-result loop
-- [ ] Support sequential tool calls, errors, timeouts, and output truncation
-- [ ] Add user-visible tool activity and confirmation for destructive actions
-- [ ] Design safe API credential configuration; never embed shared secrets in the APK
-- [ ] Verify the model can complete a multi-step task using only local tools
-- [ ] Keep the Python environment fully usable without an AI connection
+## Phase 3: ChatGPT account feasibility
+- [ ] Read and implement the official Sign in with ChatGPT open-source flow.
+- [ ] Use system browser, PKCE, loopback callback, state, and nonce.
+- [ ] Validate ID tokens and granted scopes.
+- [ ] Test whether this user's Free account receives `chatgpt.tokens.use.direct` and is eligible for plan inference.
+- [ ] If the required scope is not granted, clearly record the limitation; do not silently substitute API-key billing or another provider.
+- [ ] Securely store and rotate credentials using Android Keystore-backed protection.
+- [ ] Add reconnect, sign-out, and credential-reset handling for the single intended account.
 
-## Phase 4: Runtime capabilities and quality
-- [ ] Working-directory and relative-file support
-- [ ] Multi-file Python projects and imports
-- [ ] Interactive input (stdin) bridge
-- [ ] Safe execution interruption and timeout behavior
-- [ ] Dependency/package installation strategy
-- [ ] Common Python standard-library compatibility checks
-- [ ] Optional data-analysis library compatibility assessment
-- [ ] Runtime, storage, editor, and tool-contract tests
-- [ ] Error reporting, crash recovery, performance, memory, and startup review
-- [ ] Accessibility, Persian/English localization, and UI polish
+## Phase 4: Local agent tool bridge
+- [ ] Define strict schemas for local tools.
+- [ ] Implement `list_workspace_files`, `read_workspace_file`, and `write_workspace_file`.
+- [ ] Implement `run_python` and structured execution results.
+- [ ] Implement the Responses API function-call / local execution / tool-result loop.
+- [ ] Support sequential and multiple tool calls.
+- [ ] Add execution IDs, bounded outputs, timeout handling, and actual cancellation.
+- [ ] Show concise tool activity and require confirmation for destructive operations.
+- [ ] Verify a multi-step coding task can be completed using local tools with minimal user intervention.
 
-## Phase 5: Additional providers and release preparation
-- [ ] Evaluate DeepSeek and xAI/Grok tool-calling adapters
-- [ ] Device compatibility matrix
-- [ ] Release build and signing procedure
-- [ ] Reproducible release workflow
-- [ ] APK and source archive publication
+## Phase 5: Development workflow capabilities
+- [ ] Multi-file Python projects and imports.
+- [ ] Test runner integration.
+- [ ] Git-aware project status and diff inspection.
+- [ ] Build/test adapters for Android projects where practical.
+- [ ] Dependency/package installation strategy.
+- [ ] Interactive stdin bridge if needed.
+- [ ] Crash recovery, memory, performance, and startup review.
+- [ ] Persian/English localization and minimal UI polish.
 
-## Milestone rule
+## Completion rule
 
-A task is complete only when its code is committed and relevant checks have passed. Features requiring physical-device validation remain explicitly unverified until tested on hardware. The AI model requests operations; the Android app executes them locally under the app's tool and permission policies.
+A task is complete only when code is committed and relevant checks pass. Device-only behavior remains unverified until tested on hardware. The model requests operations; PEE validates and executes them locally. If ChatGPT account entitlement is unavailable, the local development environment remains useful, but the model bridge must be marked blocked rather than simulated.
