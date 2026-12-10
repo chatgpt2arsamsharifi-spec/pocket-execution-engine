@@ -53,9 +53,9 @@ private fun ExecutionScreen() {
     val scope = rememberCoroutineScope()
     var source by remember {
         mutableStateOf(
-            "print(\"Hello from Pocket Execution Engine!\")\\n" +
-                "print(17 + 25)\\n" +
-                "for i in range(3):\\n    print(\"Run\", i + 1)"
+            "print(\"Hello from Pocket Execution Engine!\")\n" +
+                "print(17 + 25)\n" +
+                "for i in range(3):\n    print(\"Run\", i + 1)"
         )
     }
     var filePath by remember { mutableStateOf("main.py") }
@@ -83,7 +83,7 @@ private fun ExecutionScreen() {
                         val target = contentResolver.openOutputStream(destination)
                             ?: throw IllegalStateException("Could not open selected destination")
                         target.use { sink -> FileInputStream(archive).use { input -> input.copyTo(sink) } }
-                        "Saved project ZIP.\\n${archive.length()} bytes."
+                        "Saved project ZIP.\n${archive.length()} bytes."
                     }
                 } catch (error: Exception) {
                     "Export failed: " + (error.message ?: error::class.java.simpleName)
@@ -105,9 +105,9 @@ private fun ExecutionScreen() {
                 ).toString()
             }
             runtimeReady = true
-            output = "Python runtime ready.\\nWorkspace: $workspacePath"
+            output = "Python runtime ready.\nWorkspace: $workspacePath"
         } catch (error: Exception) {
-            output = "Runtime initialization failed:\\n" +
+            output = "Runtime initialization failed:\n" +
                 (error.message ?: error::class.java.simpleName)
         }
     }
@@ -150,7 +150,7 @@ private fun ExecutionScreen() {
                                     .callAttr("run_code", source).toString()
                             }
                         } catch (error: Exception) {
-                            "Execution bridge failed:\\n" +
+                            "Execution bridge failed:\n" +
                                 (error.message ?: error::class.java.simpleName)
                         }
                         running = false
@@ -173,7 +173,7 @@ private fun ExecutionScreen() {
                                 Python.getInstance().getModule("pee_runtime")
                                     .callAttr("write_file", filePath, source).toString()
                             }
-                            "Saved $filePath to workspace.\\n$workspacePath"
+                            "Saved $filePath to workspace.\n$workspacePath"
                         } catch (error: Exception) {
                             "Save failed: ${error.message}"
                         }
@@ -227,10 +227,10 @@ private fun ExecutionScreen() {
                             )
                         }
                         pendingArchive = result.archive
-                        output = "Archive prepared.\\nFiles: ${result.fileCount}\\nUncompressed: ${result.uncompressedBytes} bytes\\nZIP: ${result.archiveBytes} bytes\\n\\nFilename exclusions are a convenience filter, not a secret scan. Review the project before sharing."
+                        output = "Archive prepared.\nFiles: ${result.fileCount}\nUncompressed: ${result.uncompressedBytes} bytes\nZIP: ${result.archiveBytes} bytes\n\nFilename exclusions are a convenience filter, not a secret scan. Review the project before sharing."
                         saveArchiveLauncher.launch("pocket-workspace.zip")
                     } catch (error: Exception) {
-                        output = "Archive preparation failed:\\n" +
+                        output = "Archive preparation failed:\n" +
                             (error.message ?: error::class.java.simpleName)
                     } finally {
                         exporting = false
