@@ -32,9 +32,17 @@ class GitHubTokenStoreInstrumentedTest {
     fun roundTripsTokenWithoutWritingPlaintextToPreferences() {
         val token = "ghu_test_token_that_must_never_be_stored_in_plaintext"
 
-        store.saveAccessToken(token)
+        val credentials = GitHubOAuthCredentials(
+            accessToken = token,
+            refreshToken = "ghr_test_refresh_token",
+            accessTokenExpiresAt = java.time.Instant.parse("2026-12-10T18:00:00Z"),
+            refreshTokenExpiresAt = java.time.Instant.parse("2027-06-10T18:00:00Z")
+        )
+        store.saveCredentials(credentials)
 
         assertEquals(token, store.readAccessToken())
+        assertEquals("ghr_test_refresh_token", store.readCredentials()?.refreshToken)
+        assertEquals(credentials.accessTokenExpiresAt, store.readCredentials()?.accessTokenExpiresAt)
         val persistedValues = context
             .getSharedPreferences("pee_github_credentials", Context.MODE_PRIVATE)
             .all.values
