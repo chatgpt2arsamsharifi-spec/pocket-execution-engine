@@ -53,6 +53,7 @@ fun GitHubBuildPanel(
     var inspectingKotlin by remember { mutableStateOf(false) }
     var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
     var buildJob by remember { mutableStateOf<Job?>(null) }
+    var selectedBuildOperation by remember { mutableStateOf(BuildOperation.BUILD_AND_TEST) }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
     fun client(): GitHubActionsClient {
@@ -162,6 +163,24 @@ fun GitHubBuildPanel(
                         "${report.gradleKotlinDslFiles.size} Gradle Kotlin DSL files",
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+            Text("Build mode", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    BuildOperation.BUILD_APK to "APK",
+                    BuildOperation.RUN_TESTS to "Tests",
+                    BuildOperation.BUILD_AND_TEST to "Build + tests"
+                ).forEach { (operation, label) ->
+                    OutlinedButton(
+                        onClick = { selectedBuildOperation = operation },
+                        enabled = buildJob == null && !loading && !syncing
+                    ) {
+                        Text(if (selectedBuildOperation == operation) "✓ $label" else label)
+                    }
+                }
             }
             Button(
                 onClick = {
@@ -278,7 +297,7 @@ fun GitHubBuildPanel(
                                 buildStatus = "Dispatching build_and_test for ${repository.fullName}@${branch.name}…"
                                 val api = client()
                                 val receipt = withContext(Dispatchers.IO) {
-                                    api.dispatchBuild(repository.fullName, branch.name, BuildOperation.BUILD_AND_TEST)
+                                    api.dispatchBuild(repository.fullName, branch.name, selectedBuildOperation)
                                 }
                                 buildStatus = "Accepted. Request ID: ${receipt.requestId}. Finding workflow run…"
                                 var run: GitHubWorkflowRun? = null
@@ -310,7 +329,7 @@ fun GitHubBuildPanel(
                                     }
                                     buildStatus = "Run #${finished.id}: ${finished.conclusion ?: "completed"}\n$details\n${finished.htmlUrl}"
                                     onStatus(buildStatus)
-                                    if (finished.conclusion == "success") {
+                                    if (finished.conclusion == "success" && selectedBuildOperation != BuildOperation.RUN_TESTS) {
                                         val artifact = withContext(Dispatchers.IO) {
                                             api.getRunArtifacts(repository.fullName, finished.id)
                                                 .firstOrNull {
@@ -356,7 +375,16 @@ fun GitHubBuildPanel(
                     },
                     enabled = connected && buildJob == null && !loading && !syncing &&
                         selectedRepository != null && selectedBranch != null
-                ) { Text(if (buildJob != null) "Build running…" else "Build and test") }
+                ) {
+                    Text(
+                        if (buildJob != null) "Build running…"
+                        else when (selectedBuildOperation) {
+                            BuildOperation.BUILD_APK -> "Build APK"
+                            BuildOperation.RUN_TESTS -> "Run Kotlin / Android tests"
+                            BuildOperation.BUILD_AND_TEST -> "Build and test"
+                        }
+                    )
+                }
                 OutlinedButton(
                     onClick = {
                         buildJob?.cancel()
