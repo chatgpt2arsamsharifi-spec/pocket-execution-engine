@@ -7,9 +7,11 @@ import java.time.Instant
 
 class PeeLinkGitHubQueueClientTest {
     private class FakeLedger : PeeLinkTaskLedger {
-        val keys = mutableSetOf<String>()
-        override fun contains(idempotencyKey: String) = idempotencyKey in keys
-        override fun record(idempotencyKey: String) { keys += idempotencyKey }
+        val states = mutableMapOf<String, String>()
+        override fun isCompleted(idempotencyKey: String) = states[idempotencyKey] == "completed"
+        override fun isClaimed(idempotencyKey: String) = states[idempotencyKey] == "claimed"
+        override fun recordClaimed(idempotencyKey: String) { if (!isCompleted(idempotencyKey)) states[idempotencyKey] = "claimed" }
+        override fun recordCompleted(idempotencyKey: String) { states[idempotencyKey] = "completed" }
     }
 
     private class FakeTransport(
@@ -124,8 +126,8 @@ class PeeLinkGitHubQueueClientTest {
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
 
         assertEquals(PeeLinkClaimOutcome.CLAIMED, client.claimTask(task(), "device-0000001"))
-        assertTrue(ledger.contains("idem-00000001"))
-        assertEquals(PeeLinkClaimOutcome.ALREADY_PROCESSED, client.claimTask(task(), "device-0000001"))
+        assertTrue(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
         assertEquals(1, transport.calls.size)
     }
 
@@ -145,7 +147,18 @@ class PeeLinkGitHubQueueClientTest {
             PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE,
             client.claimTask(task(), "device-0000001")
         )
-        assertTrue(ledger.contains("idem-00000001"))
+        assertTrue(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+    @Test
+    fun completedIdempotencyKeyCannotBeClaimedAgain() {
+        val ledger = FakeLedger().apply { recordCompleted("idem-00000001") }
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(PeeLinkClaimOutcome.ALREADY_PROCESSED, client.claimTask(task(), "device-0000001"))
+        assertTrue(transport.calls.isEmpty())
     }
 
     @Test
@@ -162,7 +175,8 @@ class PeeLinkGitHubQueueClientTest {
             PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
             client.claimTask(task(), "device-0000001")
         )
-        assertFalse(ledger.contains("idem-00000001"))
+        assertFalse(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
     }
 
     @Test
@@ -182,7 +196,8 @@ class PeeLinkGitHubQueueClientTest {
         }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
 
-        assertEquals("result-commit", client.publishResult(result()))
+        assertEquals("result-commit", client.publishResult(result(), "idem-00000001"))
+        assertTrue(ledger.isCompleted("idem-00000001"))
     }
 
     @Test
