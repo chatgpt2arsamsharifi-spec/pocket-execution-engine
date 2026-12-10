@@ -147,8 +147,8 @@ class GitHubArtifactDownloader(
         val staging = File(root, ".run-$artifactId-staging")
         deleteRecursively(staging)
         require(staging.mkdirs()) { "Could not create artifact staging directory" }
-        val apkFiles = mutableListOf<File>()
-        val metadataFiles = mutableListOf<File>()
+        val apkPaths = mutableListOf<String>()
+        val metadataPaths = mutableListOf<String>()
         var expandedBytes = 0L
         var entries = 0
         try {
@@ -162,10 +162,13 @@ class GitHubArtifactDownloader(
                         "Unexpected artifact entry: $name"
                     }
                     val output = File(staging, name).canonicalFile
-                    require(output.parentFile == staging.canonicalFile) {
+                    require(output.path.startsWith(staging.canonicalPath + File.separator)) {
                         "Artifact entry escapes destination"
                     }
                     require(!output.exists()) { "Duplicate artifact entry: $name" }
+                    require(output.parentFile?.let { it.exists() || it.mkdirs() } == true) {
+                        "Could not create artifact entry directory"
+                    }
                     var fileBytes = 0L
                     FileOutputStream(output).use { sink ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -180,19 +183,19 @@ class GitHubArtifactDownloader(
                             sink.write(buffer, 0, count)
                         }
                     }
-                    if (name.endsWith(".apk", ignoreCase = true)) apkFiles += output
-                    if (name == "build-info.json") metadataFiles += output
+                    if (name.endsWith(".apk", ignoreCase = true)) apkPaths += name
+                    if (name.substringAfterLast('/') == "build-info.json") metadataPaths += name
                     zip.closeEntry()
                 }
             }
-            require(apkFiles.isNotEmpty()) { "Artifact did not contain an APK" }
+            require(apkPaths.isNotEmpty()) { "Artifact did not contain an APK" }
             deleteRecursively(extracted)
             require(staging.renameTo(extracted)) { "Could not finalize extracted artifact" }
             return DownloadedBuildArtifact(
                 archive = archive,
                 extractedDirectory = extracted,
-                apkFiles = apkFiles.map { File(extracted, it.name) },
-                metadataFiles = metadataFiles.map { File(extracted, it.name) },
+                apkFiles = apkPaths.map { File(extracted, it) },
+                metadataFiles = metadataPaths.map { File(extracted, it) },
                 archiveBytes = archiveBytes
             )
         } catch (error: Exception) {
@@ -204,8 +207,8 @@ class GitHubArtifactDownloader(
     private fun isAllowedArtifactName(name: String): Boolean {
         if (name.isBlank() || name.startsWith("/") || name.contains('\\')) return false
         val parts = name.split('/')
-        if (parts.size != 1 || parts.any { it.isBlank() || it == "." || it == ".." }) return false
-        return name.endsWith(".apk", ignoreCase = true) || name == "build-info.json"
+        if (parts.any { it.isBlank() || it == "." || it == ".." }) return false
+        return name.endsWith(".apk", ignoreCase = true) || parts.lastOrNull() == "build-info.json"
     }
 
     private fun validateRepository(repository: String) {
