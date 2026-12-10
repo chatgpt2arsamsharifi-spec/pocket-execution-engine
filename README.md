@@ -18,7 +18,7 @@ The app is intended to run Python locally on Android without requiring Termux, a
 
 **Phase:** project foundation and technical validation.
 
-The repository currently contains the initial Android-oriented ignore rules. Runtime integration has not yet been selected. We will validate the embedded-runtime options before locking the Gradle setup or promising a Python version.
+The repository currently contains the initial Android-oriented ignore rules. Chaquopy 17.2.0 with Python 3.13 is the current proof-of-concept candidate. This is not a production commitment: it must pass the Android execution, output-capture, cancellation, and device smoke tests documented in the runtime ADR.
 
 ## Architecture
 
