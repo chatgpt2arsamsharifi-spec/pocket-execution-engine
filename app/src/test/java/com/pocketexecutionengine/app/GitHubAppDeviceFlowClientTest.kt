@@ -63,7 +63,7 @@ class GitHubAppDeviceFlowClientTest {
         assertEquals("ghu_access", credentials.accessToken)
         assertEquals("ghr_refresh", credentials.refreshToken)
         assertTrue(credentials.accessTokenExpiresAt!!.isAfter(Instant.now()))
-        assertTrue(credentials.refreshTokenExpiresAt!!.isAfter(credentials.accessTokenExpiresAt))
+        assertTrue(credentials.refreshTokenExpiresAt!!.isAfter(credentials.accessTokenExpiresAt!!))
     }
 
     @Test
