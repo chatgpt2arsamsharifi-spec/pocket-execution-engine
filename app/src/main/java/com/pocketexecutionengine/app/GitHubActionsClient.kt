@@ -59,6 +59,17 @@ data class GitHubArtifact(
     val archiveDownloadUrl: String
 )
 
+data class GitHubRepository(
+    val fullName: String,
+    val private: Boolean,
+    val defaultBranch: String
+)
+
+data class GitHubBranch(
+    val name: String,
+    val commitSha: String
+)
+
 data class GitHubHttpResponse(val statusCode: Int, val body: String)
 
 fun interface GitHubHttpTransport {
@@ -73,6 +84,47 @@ class GitHubActionsClient(
     private val tokenProvider: () -> String,
     private val transport: GitHubHttpTransport = UrlConnectionGitHubTransport(tokenProvider)
 ) {
+    fun listAccessibleRepositories(): List<GitHubRepository> {
+        val path = "/user/repos?visibility=all&affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&per_page=100"
+        val response = transport.execute("GET", path, null)
+        requireSuccess(response)
+        val repositories = JSONArray(response.body)
+        return (0 until repositories.length()).mapNotNull { index ->
+            val item = repositories.optJSONObject(index) ?: return@mapNotNull null
+            val fullName = item.optString("full_name")
+            val defaultBranch = item.optString("default_branch")
+            if (fullName.isBlank() || fullName == "null" ||
+                defaultBranch.isBlank() || defaultBranch == "null"
+            ) return@mapNotNull null
+            GitHubRepository(
+                fullName = fullName,
+                private = item.optBoolean("private"),
+                defaultBranch = defaultBranch
+            )
+        }
+    }
+
+    fun listBranches(repository: String): List<GitHubBranch> {
+        validateRepository(repository)
+        val response = transport.execute(
+            "GET",
+            "/repos/$repository/branches?per_page=100",
+            null
+        )
+        requireSuccess(response)
+        val branches = JSONArray(response.body)
+        return (0 until branches.length()).mapNotNull { index ->
+            val item = branches.optJSONObject(index) ?: return@mapNotNull null
+            val name = item.optString("name")
+            val sha = item.optJSONObject("commit")?.optString("sha").orEmpty()
+            if (name.isBlank() || name == "null" || sha.isBlank() || sha == "null") {
+                null
+            } else {
+                GitHubBranch(name, sha)
+            }
+        }
+    }
+
     fun dispatchBuild(
         repository: String,
         branch: String,
