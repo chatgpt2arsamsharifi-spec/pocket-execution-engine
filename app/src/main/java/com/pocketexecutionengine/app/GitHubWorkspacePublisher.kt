@@ -73,7 +73,7 @@ class GitHubWorkspacePublisher(
 
         val entries = JSONArray()
         for (file in files) {
-            val relativePath = root.toPath().relativize(file.toPath()).toString()
+            val relativePath = file.absolutePath.substring(root.absolutePath.length + 1)
                 .replace(File.separatorChar, '/')
             validateRelativePath(relativePath)
             val bytes = file.readBytes()
@@ -165,7 +165,7 @@ class GitHubWorkspacePublisher(
                     require(canonical.path.startsWith(rootPath + File.separator)) {
                         "Workspace contains a path that resolves outside its root"
                     }
-                    require(canonical.path == child.absoluteFile.normalizePath()) {
+                    require(canonical.path == child.absolutePath) {
                         "Workspace symlinks are not publishable: ${child.name}"
                     }
                     val name = child.name
@@ -220,9 +220,3 @@ class GitHubWorkspacePublisher(
         URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }
 
-private fun File.normalizePath(): String =
-    try {
-        absoluteFile.toPath().normalize().toString()
-    } catch (_: Exception) {
-        absolutePath
-    }
