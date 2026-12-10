@@ -88,6 +88,16 @@ Add directory creation, rename, delete, test runners, and build tools only after
 - Store credentials in app-private storage protected with Android Keystore-backed encryption.
 - Never log tokens, authorization codes, or credential payloads.
 
+## Kotlin and Android build strategy
+
+Kotlin is a first-class development target, not merely an editor syntax option. The workspace must support `.kt`, `.kts`, Gradle Kotlin DSL, and complete Android project structures.
+
+Do not treat Kotlin as an interpreted language equivalent to Python. Kotlin scripting compiles code under the hood and JetBrains describes the scripting technology as experimental and compilation-intensive. A small on-device Kotlin snippet runner is therefore a separate feasibility investigation, not an assumed dependency.
+
+For real Android projects, prioritize a Gradle Wrapper-based project build/test pipeline. Kotlin compilation produces JVM bytecode, which the Android toolchain then transforms into DEX and packages with Android resources. Building an APK therefore requires a compatible JDK, Gradle/Android Gradle Plugin, Android SDK/build-tools, and project dependencies. The execution backend may be on-device only if a verified Android-compatible toolchain can be provisioned; otherwise use a clearly surfaced build worker/CI fallback. Never label file editing as Kotlin execution or a successful build without a real build result.
+
+Keep these capabilities distinct in the tool contract and UI: source editing, Kotlin/JVM compile, Kotlin tests, Android Gradle build, APK artifact retrieval, device installation, and app launch.
+
 ## Runtime decision
 
 Chaquopy 17.2.0 with Python 3.13 remains the proof-of-concept candidate. It is not a production commitment until build, execution, output capture, lifecycle, package compatibility, and device checks pass.
