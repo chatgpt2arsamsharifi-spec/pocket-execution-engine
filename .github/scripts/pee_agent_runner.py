@@ -1,4 +1,4 @@
-"""Execute one bounded PEE agent request on an ephemeral GitHub runner.
+""""Execute one bounded PEE agent request on an ephemeral GitHub runner.
 
 Supported operations are deliberately allowlisted. No shell command is accepted.
 """
@@ -17,6 +17,10 @@ REQUEST = ROOT / ".pee" / "request.json"
 RESULTS = ROOT / ".pee" / "results"
 MAX_OUTPUT = 200_000
 MAX_RUNTIME_SECONDS = 120
+SAFE_ENV_KEYS = (
+    "PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR",
+    "TEMP", "TMP", "TMPDIR",
+)
 
 
 def write_result(payload: dict) -> None:
@@ -36,6 +40,8 @@ def main() -> int:
     }
     try:
         request = json.loads(REQUEST.read_text(encoding="utf-8"))
+        if not isinstance(request, dict):
+            raise ValueError("Request must be a JSON object")
         if request.get("version") != 1:
             raise ValueError("Unsupported request version")
         operation = request.get("operation")
@@ -54,6 +60,12 @@ def main() -> int:
         if target.stat().st_size > 1_000_000:
             raise ValueError("Script exceeds 1 MB limit")
 
+        child_env = {key: os.environ[key] for key in SAFE_ENV_KEYS if key in os.environ}
+        child_env.update({
+            "CI": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONNOUSERSITE": "1",
+        })
         try:
             completed = subprocess.run(
                 [sys.executable, "-I", str(target)],
@@ -64,14 +76,14 @@ def main() -> int:
                 errors="replace",
                 timeout=MAX_RUNTIME_SECONDS,
                 check=False,
-                env={\n                    key: os.environ[key]\n                    for key in ("PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR")\n                    if key in os.environ\n                } | {"CI": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"},
+                env=child_env,
             )
             stdout = completed.stdout
             stderr = completed.stderr
             exit_code = completed.returncode
             status = "success" if exit_code == 0 else "error"
         except subprocess.TimeoutExpired as exc:
-            stdout = (exc.stdout or "")
+            stdout = exc.stdout or ""
             stderr = (exc.stderr or "") + (
                 f"\nExecution timed out after {MAX_RUNTIME_SECONDS} seconds."
             )
@@ -98,7 +110,7 @@ def main() -> int:
         (RESULTS / "stderr.txt").write_text(stderr[:MAX_OUTPUT], encoding="utf-8")
         write_result(payload)
         return 0 if status == "success" else 1
-    except BaseException as exc:
+    except Exception as exc:
         payload = {
             **metadata,
             "status": "error",
