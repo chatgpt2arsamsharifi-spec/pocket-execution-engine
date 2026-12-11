@@ -4,6 +4,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PeeLinkGitHubQueueClientTest {
     private class FakeLedger : PeeLinkTaskLedger {
@@ -983,6 +986,72 @@ class PeeLinkGitHubQueueClientTest {
     fun base64WireRoundTripsUtf8AndPaddingCases() {
         listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
             assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
+        }
+    }
+
+    @Test
+    fun concurrentDevicesAtomicallyCompeteForTheSameIdempotencyKey() {
+        val first = task(id = "task-00000001", key = "idem-race-000001")
+        val second = task(id = "task-00000002", key = "idem-race-000001")
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        val globalWriteBarrier = CyclicBarrier(2)
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> synchronized(remoteFiles) {
+                    remoteFiles[relativePath]?.let { contentResponse(it.first, it.second) }
+                        ?: GitHubHttpResponse(404, "not found")
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath == "bridge/v1/claimed/idempotency/idem-race-000001.json") {
+                        globalWriteBarrier.await(5, TimeUnit.SECONDS)
+                    }
+                    synchronized(remoteFiles) {
+                        if (relativePath in remoteFiles) {
+                            GitHubHttpResponse(422, "already exists")
+                        } else {
+                            remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                        }
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val firstClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val secondClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val firstResult = pool.submit<PeeLinkClaimOutcome> {
+                firstClient.claimTask(first, "device-00000001")
+            }
+            val secondResult = pool.submit<PeeLinkClaimOutcome> {
+                secondClient.claimTask(second, "device-00000002")
+            }
+            val outcomes = listOf(
+                firstResult.get(10, TimeUnit.SECONDS),
+                secondResult.get(10, TimeUnit.SECONDS)
+            )
+            assertEquals(1, outcomes.count { it == PeeLinkClaimOutcome.CLAIMED })
+            assertEquals(1, outcomes.count { it == PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT })
+            assertTrue("bridge/v1/claimed/idempotency/idem-race-000001.json" in remoteFiles)
+            val taskMarkers = synchronized(remoteFiles) {
+                remoteFiles.keys.filter {
+                    it.startsWith("bridge/v1/claimed/task-")
+                }
+            }
+            assertEquals(1, taskMarkers.size)
+        } finally {
+            pool.shutdownNow()
         }
     }
 
