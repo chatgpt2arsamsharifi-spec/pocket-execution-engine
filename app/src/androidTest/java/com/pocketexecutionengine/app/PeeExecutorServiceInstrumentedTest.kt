@@ -28,6 +28,11 @@ class PeeExecutorServiceInstrumentedTest {
 
     @Test
     fun hardDeadlineKillsUnresponsiveProcessAndNextRequestRestartsIt() = runBlocking(Dispatchers.IO) {
+        val warmup = JSONObject(
+            PeeExecutorClient.execute(context, "print('executor-ready')", timeoutSeconds = 15)
+        )
+        assertEquals(0, warmup.getInt("exit_code"))
+
         val timedOut = JSONObject(
             PeeExecutorClient.execute(
                 context,

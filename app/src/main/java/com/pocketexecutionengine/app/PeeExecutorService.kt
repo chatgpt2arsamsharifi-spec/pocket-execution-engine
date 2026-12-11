@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Debug
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
@@ -12,6 +13,7 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runs embedded Python in a secondary app process so the caller can terminate
@@ -45,6 +47,26 @@ class PeeExecutorService : Service() {
 
         val source = message.data.getString(KEY_SOURCE).orEmpty()
         val timeoutSeconds = message.data.getInt(KEY_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS)
+        val executionFinished = AtomicBoolean(false)
+        val memoryWatchdog = Thread({
+            while (!executionFinished.get()) {
+                val pssKb = Debug.getPss()
+                if (pssKb > MAX_PSS_KB) {
+                    try {
+                        reply.send(Message.obtain(null, MSG_RESOURCE_LIMIT).apply { arg1 = pssKb })
+                    } catch (_: Exception) {
+                        // The caller may have disconnected; local enforcement remains active.
+                    }
+                    try { Thread.sleep(1_000) } catch (_: InterruptedException) { return@Thread }
+                    if (!executionFinished.get()) Process.killProcess(Process.myPid())
+                    return@Thread
+                }
+                try { Thread.sleep(MEMORY_CHECK_INTERVAL_MILLIS) } catch (_: InterruptedException) { return@Thread }
+            }
+        }, "PEE-Memory-Watchdog").apply {
+            isDaemon = true
+            start()
+        }
         val response = try {
             require(source.isNotBlank()) { "Python source is empty" }
             require(source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
@@ -75,6 +97,9 @@ class PeeExecutorService : Service() {
                         .put("message", (error.message ?: "Python executor failed").take(2000))
                 )
                 .toString()
+        } finally {
+            executionFinished.set(true)
+            memoryWatchdog.interrupt()
         }
 
         try {
@@ -98,11 +123,14 @@ class PeeExecutorService : Service() {
         const val MSG_EXECUTE = 1
         const val MSG_STARTED = 2
         const val MSG_RESULT = 3
+        const val MSG_RESOURCE_LIMIT = 4
         const val KEY_SOURCE = "source"
         const val KEY_TIMEOUT_SECONDS = "timeout_seconds"
         const val KEY_RESULT = "result"
         const val DEFAULT_TIMEOUT_SECONDS = 120
         const val MAX_TIMEOUT_SECONDS = 300
         const val MAX_SOURCE_BYTES = 128 * 1024
+        const val MAX_PSS_KB = 512 * 1024
+        const val MEMORY_CHECK_INTERVAL_MILLIS = 500L
     }
 }

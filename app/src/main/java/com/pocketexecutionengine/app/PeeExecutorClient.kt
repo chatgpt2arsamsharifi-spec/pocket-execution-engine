@@ -74,6 +74,14 @@ object PeeExecutorClient {
                                 }
                                 true
                             }
+                            PeeExecutorService.MSG_RESOURCE_LIMIT -> {
+                                val pssKb = message.arg1
+                                if (continuation.isActive) continuation.resume(resourceLimitEnvelope(pssKb))
+                                val pid = remotePid.get()
+                                if (pid > 0) Process.killProcess(pid)
+                                unbind()
+                                true
+                            }
                             PeeExecutorService.MSG_RESULT -> {
                                 val result = message.data.getString(PeeExecutorService.KEY_RESULT)
                                     ?: errorEnvelope("Executor returned an empty response")
@@ -185,6 +193,19 @@ object PeeExecutorClient {
             )
             .toString()
     }
+
+    private fun resourceLimitEnvelope(pssKb: Int): String = JSONObject()
+        .put("exit_code", 1)
+        .put("stdout", "")
+        .put("stderr", "")
+        .put("output_truncated", false)
+        .put(
+            "error",
+            JSONObject()
+                .put("type", "ResourceLimitExceeded")
+                .put("message", "Executor process exceeded the ${PeeExecutorService.MAX_PSS_KB / 1024} MiB PSS budget (measured ${pssKb / 1024} MiB)")
+        )
+        .toString()
 
     private fun errorEnvelope(message: String): String = JSONObject()
         .put("exit_code", 1)

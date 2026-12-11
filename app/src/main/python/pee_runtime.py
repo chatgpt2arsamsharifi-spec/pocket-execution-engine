@@ -44,7 +44,7 @@ class _BoundedStringIO(StringIO):
     def captured(self) -> str:
         value = self.getvalue()
         if self.truncated:
-            marker = "\\n[PEE output truncated at 64 KiB]"
+            marker = "\n[PEE output truncated at 64 KiB]"
             value = value[:max(0, self._limit - len(marker))] + marker
         return value
 
