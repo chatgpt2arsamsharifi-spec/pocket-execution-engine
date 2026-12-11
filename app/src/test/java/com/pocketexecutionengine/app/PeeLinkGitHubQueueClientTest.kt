@@ -288,6 +288,66 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun uploadsBinaryArtifactUnderTaskScopedPath() {
+        val expectedBytes = byteArrayOf(0, 1, 2, 127, -1)
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> GitHubHttpResponse(404, "not found")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/artifacts/task-00000001/reports/output.bin"))
+                    val payload = JSONObject(body!!)
+                    assertArrayEquals(expectedBytes, Base64Wire.decode(payload.getString("content")))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"artifact-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val manifest = client.uploadArtifact("task-00000001", "reports/output.bin", expectedBytes)
+        assertEquals("reports/output.bin", manifest.getString("path"))
+        assertEquals(5, manifest.getInt("size_bytes"))
+        assertEquals("artifact-commit", manifest.getString("commit_sha"))
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun artifactUploadRejectsTraversalBeforeNetwork() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        try {
+            client.uploadArtifact("task-00000001", "../private.txt", byteArrayOf(1))
+            fail("Expected traversal path to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun artifactUploadEnforcesPerFileLimitBeforeNetwork() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        try {
+            client.uploadArtifact(
+                "task-00000001",
+                "output.bin",
+                ByteArray(PeeLinkGitHubQueueClient.MAX_ARTIFACT_BYTES + 1)
+            )
+            fail("Expected artifact size limit to be enforced")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
     fun base64WireRoundTripsUtf8AndPaddingCases() {
         listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
             assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
