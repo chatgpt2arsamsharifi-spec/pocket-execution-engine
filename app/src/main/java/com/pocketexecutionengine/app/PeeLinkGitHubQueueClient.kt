@@ -550,6 +550,9 @@ class PeeLinkGitHubQueueClient(
         val repositoryPath = "bridge/v1/inputs/$taskId/$relativePath"
         val file = readFile(repositoryPath)
             ?: throw IllegalStateException("Task input is missing from the repository: $relativePath")
+        require(file.optLong("size", -1L) == maxBytes.toLong()) {
+            "GitHub input file size does not match the Task manifest"
+        }
         val encoded = file.optString("content")
         // GitHub may line-wrap base64 content; allow bounded whitespace overhead.
         val maxEncodedChars = ((maxBytes.toLong() + 2L) / 3L) * 4L + 64L * 1024L
