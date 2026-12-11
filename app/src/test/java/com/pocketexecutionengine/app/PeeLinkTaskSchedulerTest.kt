@@ -1,0 +1,80 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+class PeeLinkTaskSchedulerTest {
+    private val now = Instant.parse("2026-12-11T12:00:00Z")
+
+    private fun task(
+        id: String,
+        priority: Int = 50,
+        createdOffset: Long = 0,
+        notBefore: Instant? = null,
+        dependsOn: JSONArray = JSONArray()
+    ) = PeeLinkTask(
+        protocolVersion = "1.0",
+        taskId = id,
+        idempotencyKey = "idem-$id",
+        createdAt = now.minusSeconds(createdOffset),
+        expiresAt = now.plusSeconds(3600),
+        operationType = "run_python",
+        projectReference = JSONObject().put("workspace", "default"),
+        inputManifest = JSONObject(),
+        executionSteps = JSONArray(),
+        requestedTests = JSONArray(),
+        outputRequirements = JSONObject(),
+        permissionManifest = JSONObject(),
+        retryPolicy = JSONObject(),
+        priority = priority,
+        notBefore = notBefore,
+        dependsOn = dependsOn
+    )
+
+    @Test
+    fun ordersByPriorityThenCreationTimeThenTaskId() {
+        val tasks = listOf(
+            task("task-low-0001", priority = 10),
+            task("task-mid-0001", priority = 50, createdOffset = 5),
+            task("task-high-0002", priority = 90),
+            task("task-high-0001", priority = 90, createdOffset = 10)
+        )
+        val ordered = PeeLinkTaskScheduler.orderEligible(tasks, now) { true }
+        assertEquals(
+            listOf("task-high-0001", "task-high-0002", "task-mid-0001", "task-low-0001"),
+            ordered.map { it.taskId }
+        )
+    }
+
+    @Test
+    fun defersFutureTasksAndTasksWithIncompleteDependencies() {
+        val ready = task("task-ready-0001")
+        val scheduled = task("task-later-0001", notBefore = now.plusSeconds(60))
+        val dependent = task(
+            "task-depend-0001",
+            dependsOn = JSONArray().put("task-parent-0001")
+        )
+        val ordered = PeeLinkTaskScheduler.orderEligible(
+            listOf(scheduled, dependent, ready),
+            now
+        ) { dependencyId -> dependencyId == "task-parent-0001" && false }
+        assertEquals(listOf("task-ready-0001"), ordered.map { it.taskId })
+    }
+
+    @Test
+    fun releasesDependentTaskOnlyAfterDependencyCompletes() {
+        val dependent = task(
+            "task-depend-0001",
+            dependsOn = JSONArray().put("task-parent-0001")
+        )
+        val ordered = PeeLinkTaskScheduler.orderEligible(listOf(dependent), now) {
+            it == "task-parent-0001"
+        }
+        assertEquals(1, ordered.size)
+        assertTrue(ordered.single().taskId == "task-depend-0001")
+    }
+}
