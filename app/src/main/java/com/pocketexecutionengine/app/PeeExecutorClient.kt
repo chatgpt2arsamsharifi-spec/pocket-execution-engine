@@ -12,7 +12,6 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,7 +25,6 @@ import kotlin.coroutines.resumeWithException
 
 /** Messenger client for the secondary-process Chaquopy executor. */
 object PeeExecutorClient {
-    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun openSession(context: Context): PeeExecutorSession {
         val appContext = context.applicationContext
         return suspendCancellableCoroutine { continuation ->
@@ -47,6 +45,26 @@ object PeeExecutorClient {
                 }
             }
 
+            fun resumeFailure(error: Throwable) {
+                if (!continuation.isActive) return
+                // Cancellation can race with the active check. A competing
+                // completion is harmless here; the cancellation handler owns unbind.
+                runCatching { continuation.resumeWithException(error) }
+            }
+
+            fun resumeSession(session: PeeExecutorSession) {
+                if (!continuation.isActive) {
+                    session.close()
+                    return
+                }
+                try {
+                    continuation.resume(session)
+                } catch (_: IllegalStateException) {
+                    // Another completion or cancellation won the race.
+                    session.close()
+                }
+            }
+
             connection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
                     if (!continuation.isActive) {
@@ -54,29 +72,18 @@ object PeeExecutorClient {
                         return
                     }
                     if (binder == null) {
-                        continuation.tryResumeWithException(
-                            IllegalStateException("Python executor service returned no binder")
-                        )?.let(continuation::completeResume)
+                        resumeFailure(IllegalStateException("Python executor service returned no binder"))
                         unbindIfReady()
                         return
                     }
                     val session = PeeExecutorSession({ unbindIfReady() }, Messenger(binder))
                     sessionRef.set(session)
-                    val token = continuation.tryResume(session)
-                    if (token != null) {
-                        continuation.completeResume(token)
-                    } else {
-                        // Cancellation may win after the initial isActive check.
-                        // Close the just-created session so its service binding is not leaked.
-                        session.close()
-                    }
+                    resumeSession(session)
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     sessionRef.get()?.onDisconnected()
-                    continuation.tryResumeWithException(
-                        IllegalStateException("Python executor process disconnected during bind")
-                    )?.let(continuation::completeResume)
+                    resumeFailure(IllegalStateException("Python executor process disconnected during bind"))
                     unbindIfReady()
                 }
             }
@@ -92,14 +99,12 @@ object PeeExecutorClient {
                 bindReturned.set(true)
                 if (unbindRequested.get()) unbindIfReady()
                 if (!accepted) {
-                    continuation.tryResumeWithException(
-                        IllegalStateException("Could not bind to Python executor service")
-                    )?.let(continuation::completeResume)
+                    resumeFailure(IllegalStateException("Could not bind to Python executor service"))
                 }
             } catch (error: Exception) {
                 bindReturned.set(true)
                 bindAccepted.set(false)
-                continuation.tryResumeWithException(error)?.let(continuation::completeResume)
+                resumeFailure(error)
             }
         }
     }
