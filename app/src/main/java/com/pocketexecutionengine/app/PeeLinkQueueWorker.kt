@@ -129,22 +129,33 @@ class PeeLinkQueueWorker(
                 tokenProvider = { tokenProvider() },
                 ledger = ledger
             )
+            val activity = PeeLinkQueueActivityStore(applicationContext)
             val tasks = queue.listInboxTasks()
             for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
                 if (isStopped) break
                 if (!isSupportedTask(task)) continue
+                activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
 
                 when (queue.claimTask(task, deviceId)) {
-                    PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
-                    PeeLinkClaimOutcome.ALREADY_PROCESSED -> continue
+                    PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE -> {
+                        activity.record(task.taskId, "claimed", "Claimed by another PEE device")
+                        continue
+                    }
+                    PeeLinkClaimOutcome.ALREADY_PROCESSED -> {
+                        activity.record(task.taskId, "completed", "Idempotency key already completed on this device")
+                        continue
+                    }
                     PeeLinkClaimOutcome.CLAIMED,
-                    PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE -> Unit
+                    PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE -> {
+                        activity.record(task.taskId, "claimed", "Claim owned by this device")
+                    }
                 }
 
                 val cached = ledger.cachedResult(task.idempotencyKey)
                 val result = cached ?: run {
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
+                    activity.record(task.taskId, "running", "Executing approved Python task locally")
                     queue.publishResult(
                         PeeLinkResult(
                             taskId = task.taskId,
@@ -167,11 +178,21 @@ class PeeLinkQueueWorker(
                     }
                 }
                 queue.publishResult(result, task.idempotencyKey)
+                activity.record(
+                    task.taskId,
+                    if (result.status == PeeLinkStatus.COMPLETED) "completed" else "failed",
+                    if (result.status == PeeLinkStatus.COMPLETED) "Task finished successfully" else "Task finished with an execution error"
+                )
             }
             ListenableWorker.Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            PeeLinkQueueActivityStore(applicationContext).record(
+                "worker-error-0001",
+                "worker_error",
+                error.message ?: error::class.java.simpleName
+            )
             ListenableWorker.Result.retry()
         }
         }
