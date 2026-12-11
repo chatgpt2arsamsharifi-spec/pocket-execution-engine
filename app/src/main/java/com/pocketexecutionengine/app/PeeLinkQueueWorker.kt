@@ -132,10 +132,7 @@ class PeeLinkQueueWorker(
             val tasks = queue.listInboxTasks()
             for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
                 if (isStopped) break
-                if (task.operationType != "run_python") continue
-                if (!task.permissionManifest.optBoolean("allow_python_execution", false)) continue
-                if (task.projectReference.optString("workspace", "default") != "default") continue
-                if (task.requestedTests.length() > 0) continue
+                if (!isSupportedTask(task)) continue
 
                 when (queue.claimTask(task, deviceId)) {
                     PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
@@ -160,6 +157,20 @@ class PeeLinkQueueWorker(
         }
     }
 
+    private fun isSupportedTask(task: PeeLinkTask): Boolean {
+        if (task.operationType != "run_python") return false
+        if (!task.permissionManifest.optBoolean("allow_python_execution", false)) return false
+        if (task.projectReference.optString("workspace", "default") != "default") return false
+        if (task.requestedTests.length() > 0) return false
+        if (task.executionSteps.length() !in 1..MAX_STEPS) return false
+        return (0 until task.executionSteps.length()).all { index ->
+            val step = task.executionSteps.optJSONObject(index) ?: return@all false
+            if (step.optString("type") != "run_python") return@all false
+            val source = step.optString("source")
+            source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES
+        }
+    }
+
     private fun executeTask(task: PeeLinkTask): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
@@ -168,9 +179,6 @@ class PeeLinkQueueWorker(
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
-        }
-        require(!Python.isStarted() || Python.getInstance() != null) {
-            "Embedded Python runtime is unavailable"
         }
         if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
         val python = Python.getInstance()
