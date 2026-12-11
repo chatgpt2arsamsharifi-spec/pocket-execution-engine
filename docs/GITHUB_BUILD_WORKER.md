@@ -161,6 +161,8 @@ ChatGPT or another authorized producer places each input file in the selected qu
 bridge/v1/inputs/{task_id}/{relative_path}
 ```
 
+The producer must publish all input blobs before making the Task visible in `bridge/v1/inbox/{task_id}.json`. Prefer one Git Data commit containing the input blobs and the inbox Task together, then advance the selected branch without force-pushing. This prevents the 15-minute polling worker from discovering a Task before its inputs exist. For binary inputs, the producer can create Git blobs using Base64 encoding; the manifest digest is computed from the original decoded bytes, not the Base64 text.
+
 The Task references those files without embedding file bytes or accepting an arbitrary repository source path:
 
 ```json
