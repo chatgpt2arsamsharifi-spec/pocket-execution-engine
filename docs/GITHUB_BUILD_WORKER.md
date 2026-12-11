@@ -133,12 +133,12 @@ The Android app now includes a WorkManager-backed queue consumer:
 - It polls the selected repository and branch under `bridge/v1/inbox/`.
 - Periodic background polling uses Android WorkManager's minimum interval of 15 minutes and requires network connectivity. Android battery policy can delay execution further; this is not instant delivery.
 - A manual "Check now" action schedules a one-time check.
-- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to remote Python execution.
-- Disconnecting GitHub or disabling the remote-execution permission cancels scheduled queue work.
-- Only `operation_type: "run_python"` is currently supported. The Task must also request `permission_manifest.allow_python_execution: true`, target the default PEE workspace, contain no requested test suite, and provide 1-10 execution steps.
-- Each step has the shape `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step.
-- The worker executes through the existing embedded Python runtime and returns structured stdout, stderr, exit code, and error information.
-- The worker claims tasks using a create-only claim marker and publishes a `running` Result before starting local Python execution, so the remote queue can distinguish active work from an unprocessed inbox item.
+- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to at least one capability: remote Python or structured workspace operations.
+- Disconnecting GitHub or disabling all enabled remote-execution capabilities cancels scheduled queue work.
+- Supported operation types are `run_python` and `workspace`. Python Tasks require both the device-level remote-Python switch and `permission_manifest.allow_python_execution: true`. Workspace Tasks require the independent device-level workspace switch plus explicit `allow_workspace_read` and `allow_workspace_write` booleans; each step is checked against its required grant.
+- Python steps use `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step. Workspace steps use the bounded `list_files`, `read_file`, and `write_file` vocabulary documented below.
+- Python Tasks execute through the dedicated embedded Python executor. Workspace Tasks use a separate file-operation engine and do not start Python. Both return structured logs, exit status, changed paths, and errors.
+- The worker claims Tasks using a create-only claim marker and publishes a `running` Result before starting the approved local operation, so the remote queue can distinguish active work from an unprocessed inbox item.
 - Completed results are cached locally before upload, and publication retries reuse the cached result instead of re-running code.
 - A claim marker plus the `running` Result does not guarantee exactly-once execution. If the process dies after code side effects but before the completed Result is cached, a retry may execute the Task again.
 - One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
@@ -298,7 +298,7 @@ The wire format is defined in `protocol/peelink/v1/control.schema.json`, includi
 
 ## Execution security policy
 
-The currently supported queue operation is deliberately limited to `run_python` in the default PEE workspace. Immediately before execution, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, requires the explicit `allow_python_execution` grant, rejects unknown permission flags, and accepts only `type` plus `source` on each execution step. The JSON Schema mirrors the closed permission and step shapes.
+The queue supports two explicitly gated operation types in the default PEE workspace: `run_python` and `workspace`. Immediately before dispatch, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, checks the matching device-level and Task-level grants, rejects unknown permission flags, and accepts only the documented fields for each operation step. The JSON Schema mirrors the closed permission and step shapes.
 
 These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
 
