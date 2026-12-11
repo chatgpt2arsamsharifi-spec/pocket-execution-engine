@@ -211,6 +211,27 @@ class PeeLinkQueueWorker(
                     activity.record(task.taskId, "needs_approval", "Interrupted execution requires review; automatic replay blocked")
                     continue
                 }
+                if (cached?.status == PeeLinkStatus.NEEDS_APPROVAL) {
+                    val approved = queue.consumeRerunApproval(task.taskId)
+                    if (!approved) {
+                        activity.record(
+                            task.taskId,
+                            "needs_approval",
+                            "Waiting for a fresh one-time owner approval before rerunning"
+                        )
+                        continue
+                    }
+                    // Consume the remote approval before clearing the ambiguous
+                    // Result. A later crash requires a new approval, never reuse.
+                    ledger.clearExecutionStarted(task.idempotencyKey)
+                    ledger.clearCachedResult(task.idempotencyKey)
+                    cached = null
+                    activity.record(
+                        task.taskId,
+                        "claimed",
+                        "One-time rerun approval consumed; preparing a new execution attempt"
+                    )
+                }
                 if (cached?.status == PeeLinkStatus.FAILED && cached.retryable) {
                     val decision = PeeLinkRetryPolicy.decide(
                         task.retryPolicy,
