@@ -157,8 +157,18 @@ class PeeLinkGitHubQueueClientTest {
         val expected = task()
         val transport = FakeTransport { method, path, _ ->
             when {
-                method == "GET" && path.contains("/inbox?") ->
-                    GitHubHttpResponse(200, """[{"type":"file","name":"task-00000001.json"}]""")
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"bridge","type":"tree","sha":"bridge-tree"}]}""")
+                path.endsWith("/git/trees/bridge-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"v1","type":"tree","sha":"v1-tree"}]}""")
+                path.endsWith("/git/trees/v1-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"inbox","type":"tree","sha":"inbox-tree"}]}""")
+                path.endsWith("/git/trees/inbox-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"task-00000001.json","type":"blob","sha":"task-blob"}]}""")
                 method == "GET" && path.contains("/inbox/task-00000001.json?") ->
                     contentResponse(expected.toJson().toString())
                 else -> GitHubHttpResponse(500, "unexpected $method $path")
@@ -172,9 +182,70 @@ class PeeLinkGitHubQueueClientTest {
 
         assertEquals(1, tasks.size)
         assertEquals(expected.taskId, tasks.single().taskId)
-        assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
+        assertTrue(transport.calls.first().second.endsWith("/git/ref/heads/main"))
     }
 
+
+
+    @Test
+    fun listsInboxBeyondContentsApiThousandEntryLimit() {
+        val expected = task()
+        val entries = (1..1005).joinToString(",") { index ->
+            """{"path":"task-${index.toString().padStart(8, '0')}.json","type":"blob","sha":"blob-${index}"}"""
+        }
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"bridge","type":"tree","sha":"bridge-tree"}]}""")
+                path.endsWith("/git/trees/bridge-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"v1","type":"tree","sha":"v1-tree"}]}""")
+                path.endsWith("/git/trees/v1-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"inbox","type":"tree","sha":"inbox-tree"}]}""")
+                path.endsWith("/git/trees/inbox-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[$entries]}""")
+                path.contains("/inbox/task-00000001.json?") ->
+                    contentResponse(expected.toJson().toString())
+                path.contains("/inbox/") -> GitHubHttpResponse(404, "missing")
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val tasks = client.listInboxTasks()
+
+        assertEquals(listOf(expected.taskId), tasks.map { it.taskId })
+        assertTrue(transport.calls.any { it.second.endsWith("/git/trees/inbox-tree") })
+        assertEquals(1005, transport.calls.count { it.first == "GET" && it.second.contains("/inbox/") })
+    }
+
+    @Test
+    fun rejectsTruncatedInboxTreeInsteadOfSilentlyMissingTasks() {
+        val transport = FakeTransport { _, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":true,"tree":[]}""")
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            client.listInboxTasks()
+        }
+        assertTrue(error.message!!.contains("truncated"))
+    }
 
     @Test
     fun readsPublishedResultAndChecksTaskIdentity() {
@@ -213,7 +284,17 @@ class PeeLinkGitHubQueueClientTest {
 
     @Test
     fun treatsMissingInboxDirectoryAsEmptyQueue() {
-        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val transport = FakeTransport { _, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[]}""")
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
         assertTrue(client.listInboxTasks().isEmpty())
     }
@@ -225,11 +306,21 @@ class PeeLinkGitHubQueueClientTest {
         val invalidEntries = mutableListOf<String>()
         val transport = FakeTransport { method, path, _ ->
             when {
-                method == "GET" && path.contains("/inbox?") ->
-                    GitHubHttpResponse(200, """[
-                        {"type":"file","name":"task-00000001.json"},
-                        {"type":"file","name":"task-00000002.json"}
-                    ]""")
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"bridge","type":"tree","sha":"bridge-tree"}]}""")
+                path.endsWith("/git/trees/bridge-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"v1","type":"tree","sha":"v1-tree"}]}""")
+                path.endsWith("/git/trees/v1-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"inbox","type":"tree","sha":"inbox-tree"}]}""")
+                path.endsWith("/git/trees/inbox-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[
+                        {"path":"task-00000001.json","type":"blob","sha":"task-blob-1"},
+                        {"path":"task-00000002.json","type":"blob","sha":"task-blob-2"}
+                    ]}""")
                 path.contains("task-00000001.json") -> contentResponse(expired.toJson().toString())
                 path.contains("task-00000002.json") -> contentResponse(valid.toJson().toString())
                 else -> GitHubHttpResponse(500, "unexpected $method $path")

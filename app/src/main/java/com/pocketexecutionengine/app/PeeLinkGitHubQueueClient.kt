@@ -80,17 +80,8 @@ class PeeLinkGitHubQueueClient(
     }
 
     fun listInboxTasks(): List<PeeLinkTask> {
-        val path = contentsPath("bridge/v1/inbox") + "?ref=" + encode(branch)
-        val response = transport.execute("GET", path, null)
-        if (response.statusCode == 404) return emptyList()
-        requireSuccess(response)
-        val entries = JSONArray(response.body)
         val tasks = mutableListOf<PeeLinkTask>()
-        for (index in 0 until entries.length()) {
-            val entry = entries.optJSONObject(index) ?: continue
-            if (entry.optString("type") != "file") continue
-            val name = entry.optString("name")
-            if (!name.matches(Regex("[A-Za-z0-9._:-]{8,128}\\.json"))) continue
+        for (name in listInboxFileNamesFromGitTree()) {
             val taskId = name.removeSuffix(".json")
             // Transport errors still abort this poll and enter WorkManager retry.
             // A malformed/expired individual Task must not starve healthy siblings.
@@ -105,6 +96,80 @@ class PeeLinkGitHubQueueClient(
             }
         }
         return tasks
+    }
+
+    /**
+     * Lists inbox entries through non-recursive Git Trees API traversal.
+     *
+     * Contents API directory responses are capped at 1,000 entries. Walking
+     * each directory tree separately avoids that cap and avoids downloading
+     * the entire repository tree. If GitHub reports a truncated tree, fail
+     * explicitly rather than silently omitting Tasks.
+     */
+    private fun listInboxFileNamesFromGitTree(): List<String> {
+        val encodedBranch = branch.split('/').joinToString("/") { encode(it) }
+        val refResponse = transport.execute(
+            "GET",
+            "/repos/$repository/git/ref/heads/$encodedBranch",
+            null
+        )
+        requireSuccess(refResponse)
+        val commitSha = JSONObject(refResponse.body)
+            .optJSONObject("object")
+            ?.optString("sha")
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("GitHub branch reference did not include a commit SHA")
+
+        val commitResponse = transport.execute(
+            "GET",
+            "/repos/$repository/git/commits/$commitSha",
+            null
+        )
+        requireSuccess(commitResponse)
+        val rootTreeSha = JSONObject(commitResponse.body)
+            .optJSONObject("tree")
+            ?.optString("sha")
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("GitHub commit did not include a root tree SHA")
+
+        var treeSha = rootTreeSha
+        for (segment in listOf("bridge", "v1", "inbox")) {
+            val tree = readTree(treeSha)
+            val directory = (0 until tree.length())
+                .mapNotNull { tree.optJSONObject(it) }
+                .firstOrNull {
+                    it.optString("path") == segment && it.optString("type") == "tree"
+                } ?: return emptyList()
+            treeSha = directory.optString("sha")
+            require(treeSha.isNotBlank()) { "GitHub directory tree entry has no SHA" }
+        }
+
+        val inboxTree = readTree(treeSha)
+        val names = mutableListOf<String>()
+        for (index in 0 until inboxTree.length()) {
+            val entry = inboxTree.optJSONObject(index) ?: continue
+            if (entry.optString("type") != "blob") continue
+            val name = entry.optString("path")
+            if (name.matches(Regex("[A-Za-z0-9._:-]{8,128}\\.json"))) {
+                names += name
+            }
+        }
+        return names.sorted()
+    }
+
+    private fun readTree(treeSha: String): JSONArray {
+        val response = transport.execute(
+            "GET",
+            "/repos/$repository/git/trees/$treeSha",
+            null
+        )
+        requireSuccess(response)
+        val body = JSONObject(response.body)
+        require(!body.optBoolean("truncated", false)) {
+            "GitHub truncated a directory tree; inbox listing aborted to avoid missing Tasks"
+        }
+        return body.optJSONArray("tree")
+            ?: throw IllegalStateException("GitHub tree response did not include entries")
     }
 
     /**
