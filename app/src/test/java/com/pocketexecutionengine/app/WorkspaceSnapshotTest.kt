@@ -42,6 +42,8 @@ class WorkspaceSnapshotTest {
         java.io.File(root, "token.pem").writeText("private")
         val build = java.io.File(root, "build").apply { mkdirs() }
         java.io.File(build, "generated.txt").writeText("ignored")
+        val secrets = java.io.File(root, "Secrets").apply { mkdirs() }
+        java.io.File(secrets, "token.txt").writeText("ignored too")
 
         val snapshot = WorkspaceSnapshot.capture(root)
         assertEquals(setOf("main.py"), snapshot.files.keys)
