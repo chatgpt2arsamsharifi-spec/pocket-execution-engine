@@ -877,7 +877,8 @@ class PeeLinkQueueWorker(
             }.associate { it.optString("path") to it.optString("sha256") }
         }
 
-        var uploadedBytes = 0
+        // Include artifacts uploaded by earlier attempts in the Task-wide byte budget.
+        var uploadedBytes = progress.uploadedBytes()
         val workspace = File(App.instance.filesDir, "pee-workspace")
         for (path in (0 until allowlist.length()).map { allowlist.optString(it) }.distinct()) {
             val changed = changedEntries[path] ?: continue
