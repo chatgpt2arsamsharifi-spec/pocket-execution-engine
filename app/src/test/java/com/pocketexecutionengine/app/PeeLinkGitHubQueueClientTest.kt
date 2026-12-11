@@ -225,6 +225,44 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun rejectsEveryInboxTaskThatReusesAnIdempotencyKey() {
+        val first = task(id = "task-00000001", key = "idem-shared-001")
+        val second = task(id = "task-00000002", key = "idem-shared-001")
+        val rejected = mutableListOf<String>()
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"bridge","type":"tree","sha":"bridge-tree"}]}""")
+                path.endsWith("/git/trees/bridge-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"v1","type":"tree","sha":"v1-tree"}]}""")
+                path.endsWith("/git/trees/v1-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"inbox","type":"tree","sha":"inbox-tree"}]}""")
+                path.endsWith("/git/trees/inbox-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[
+                        {"path":"task-00000001.json","type":"blob","sha":"one"},
+                        {"path":"task-00000002.json","type":"blob","sha":"two"}
+                    ]}""")
+                method == "GET" && path.contains("/inbox/task-00000001.json?") ->
+                    contentResponse(first.toJson().toString())
+                method == "GET" && path.contains("/inbox/task-00000002.json?") ->
+                    contentResponse(second.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now },
+            onInvalidInboxEntry = { rejected += it }
+        )
+
+        assertTrue(client.listInboxTasks().isEmpty())
+        assertEquals(setOf(first.taskId, second.taskId), rejected.toSet())
+    }
+
+    @Test
     fun rejectsTruncatedInboxTreeInsteadOfSilentlyMissingTasks() {
         val transport = FakeTransport { _, path, _ ->
             when {
