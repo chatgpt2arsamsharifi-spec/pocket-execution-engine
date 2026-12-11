@@ -407,15 +407,16 @@ class PeeLinkQueueWorker(
             }
             // Build the graph from every valid inbox Task, not only currently enabled
             // operations, so a device permission wait cannot hide a cycle.
-            val cyclicTaskIds = PeeLinkDependencyResolver.findCyclicTaskIds(inboxTasks)
+            val cycleComponentsByTask = PeeLinkDependencyResolver.findCyclicTaskComponents(inboxTasks)
             val dependencyReports = dueCandidates.associate { task ->
                 val report = PeeLinkDependencyResolver.resolve(task) { dependencyId ->
                     dependencyResults[dependencyId]
                 }
+                val cycleComponent = cycleComponentsByTask[task.taskId].orEmpty()
                 val cycleDependencies = (0 until task.dependsOn.length())
                     .map { index -> task.dependsOn.getString(index) }
-                    .filter { it in cyclicTaskIds }
-                task.taskId to if (task.taskId in cyclicTaskIds) {
+                    .filter { it in cycleComponent }
+                task.taskId to if (task.taskId in cycleComponentsByTask) {
                     PeeLinkDependencyResolver.blockedByCycle(report, cycleDependencies)
                 } else report
             }
