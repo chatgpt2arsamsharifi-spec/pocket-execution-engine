@@ -1,0 +1,223 @@
+package com.pocketexecutionengine.app
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+object PeeLinkQueueScheduler {
+    const val PREFS = "pee_bridge_settings"
+    const val UNIQUE_PERIODIC_NAME = "pee-link-periodic-poll"
+    const val UNIQUE_IMMEDIATE_NAME = "pee-link-immediate-poll"
+
+    fun configure(
+        context: Context,
+        repository: String,
+        branch: String,
+        clientId: String,
+        allowRemotePython: Boolean,
+        enabled: Boolean
+    ) {
+        require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
+        require(branch.isNotBlank())
+        require(clientId.isNotBlank())
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putString("repository", repository)
+            .putString("branch", branch)
+            .putString("client_id", clientId.trim())
+            .putBoolean("allow_remote_python", allowRemotePython)
+            .putBoolean("enabled", enabled)
+        if (!prefs.contains("device_id")) editor.putString("device_id", UUID.randomUUID().toString())
+        check(editor.commit()) { "Could not save PEE Link queue settings" }
+
+        val manager = WorkManager.getInstance(context)
+        if (enabled && allowRemotePython) {
+            val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
+            manager.enqueueUniquePeriodicWork(
+                UNIQUE_PERIODIC_NAME,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                request
+            )
+        } else {
+            manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
+            manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
+        }
+    }
+
+    fun disable(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("enabled", false).commit()
+        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_PERIODIC_NAME)
+        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
+    }
+
+    fun checkNow(context: Context) {
+        val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            UNIQUE_IMMEDIATE_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+}
+
+class PeeLinkQueueWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): ListenableWorker.Result = withContext(Dispatchers.IO) {
+        val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
+            return@withContext ListenableWorker.Result.success()
+        }
+
+        val repository = prefs.getString("repository", null)
+            ?: return@withContext ListenableWorker.Result.failure()
+        val branch = prefs.getString("branch", null)
+            ?: return@withContext ListenableWorker.Result.failure()
+        val clientId = prefs.getString("client_id", null)
+            ?: return@withContext ListenableWorker.Result.failure()
+        val deviceId = prefs.getString("device_id", null)
+            ?: return@withContext ListenableWorker.Result.failure()
+
+        try {
+            val tokenStore = GitHubTokenStore(applicationContext)
+            val tokenProvider = GitHubAccessTokenProvider(
+                clientIdProvider = { clientId },
+                credentials = AndroidGitHubCredentialRepository(tokenStore)
+            )
+            val ledger = SharedPreferencesPeeLinkTaskLedger(
+                applicationContext.getSharedPreferences("pee_link_task_ledger", Context.MODE_PRIVATE)
+            )
+            val queue = PeeLinkGitHubQueueClient(
+                repository = repository,
+                branch = branch,
+                tokenProvider = { tokenProvider() },
+                ledger = ledger
+            )
+            val tasks = queue.listInboxTasks()
+            for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
+                if (isStopped) break
+                if (task.operationType != "run_python") continue
+                if (!task.permissionManifest.optBoolean("allow_python_execution", false)) continue
+                if (task.projectReference.optString("workspace", "default") != "default") continue
+                if (task.requestedTests.length() > 0) continue
+
+                when (queue.claimTask(task, deviceId)) {
+                    PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
+                    PeeLinkClaimOutcome.ALREADY_PROCESSED -> continue
+                    PeeLinkClaimOutcome.CLAIMED,
+                    PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE -> Unit
+                }
+
+                val cached = ledger.cachedResult(task.idempotencyKey)
+                val result = cached ?: executeTask(task).also {
+                    // Persist the completed output before attempting network publication.
+                    ledger.cacheResult(task.idempotencyKey, it)
+                }
+                queue.publishResult(result, task.idempotencyKey)
+            }
+            ListenableWorker.Result.success()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ListenableWorker.Result.retry()
+        }
+    }
+
+    private fun executeTask(task: PeeLinkTask): PeeLinkResult {
+        val started = Instant.now()
+        val logs = JSONArray()
+        val errors = JSONArray()
+        var exitCode = 0
+
+        require(task.executionSteps.length() in 1..MAX_STEPS) {
+            "run_python task must contain between 1 and $MAX_STEPS execution steps"
+        }
+        require(!Python.isStarted() || Python.getInstance() != null) {
+            "Embedded Python runtime is unavailable"
+        }
+        if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
+        val python = Python.getInstance()
+        val workspace = File(App.instance.filesDir, "pee-workspace")
+        python.getModule("pee_runtime").callAttr("configure_workspace", workspace.absolutePath)
+
+        for (index in 0 until task.executionSteps.length()) {
+            val step = task.executionSteps.getJSONObject(index)
+            require(step.optString("type") == "run_python") {
+                "Unsupported execution step type"
+            }
+            val source = step.optString("source")
+            require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
+                "Python source is empty or exceeds the 128 KiB task limit"
+            }
+            val response = JSONObject(
+                python.getModule("pee_runtime").callAttr("run_task", source).toString()
+            )
+            val stdout = response.optString("stdout")
+            val stderr = response.optString("stderr")
+            if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
+            if (stderr.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stderr").put("text", stderr.take(MAX_LOG_CHARS)))
+            if (response.optInt("exit_code", 1) != 0) {
+                exitCode = response.optInt("exit_code", 1)
+                val error = response.optJSONObject("error") ?: JSONObject().put("message", "Python task failed")
+                errors.put(error.put("step", index))
+                break
+            }
+        }
+
+        val completed = Instant.now()
+        return PeeLinkResult(
+            taskId = task.taskId,
+            status = if (exitCode == 0) PeeLinkStatus.COMPLETED else PeeLinkStatus.FAILED,
+            startedAt = started,
+            completedAt = completed,
+            executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+            exitCode = exitCode,
+            structuredLogs = logs,
+            errors = errors,
+            testResults = JSONArray(),
+            changedFiles = JSONArray(),
+            artifactManifest = JSONArray(),
+            retryable = false
+        )
+    }
+
+    companion object {
+        private const val MAX_TASKS_PER_CYCLE = 3
+        private const val MAX_STEPS = 10
+        private const val MAX_SOURCE_BYTES = 128 * 1024
+        private const val MAX_LOG_CHARS = 32 * 1024
+    }
+}
