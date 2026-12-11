@@ -1169,6 +1169,21 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun downloadsOneByteInputWithinBase64EncodedSizeBound() {
+        val bytes = byteArrayOf(0x7f)
+        val transport = FakeTransport { _, _, _ ->
+            GitHubHttpResponse(200, JSONObject()
+                .put("encoding", "base64")
+                .put("content", Base64Wire.encode(bytes))
+                .toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertArrayEquals(bytes, client.downloadInputFile("task-00000001", "one.bin", 1))
+    }
+
+    @Test
     fun rejectsUnsafeInputPathBeforeNetworkRequest() {
         val transport = FakeTransport { _, _, _ ->
             fail("Unsafe input path must not reach GitHub")
