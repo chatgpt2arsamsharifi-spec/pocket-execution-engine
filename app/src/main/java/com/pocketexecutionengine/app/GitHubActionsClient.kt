@@ -84,45 +84,57 @@ class GitHubActionsClient(
     private val tokenProvider: () -> String,
     private val transport: GitHubHttpTransport = UrlConnectionGitHubTransport(tokenProvider)
 ) {
+    private companion object {
+        const val PAGE_SIZE = 100
+        const val MAX_DISCOVERY_PAGES = 20
+    }
+
     fun listAccessibleRepositories(): List<GitHubRepository> {
-        val path = "/user/repos?visibility=all&affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&per_page=100"
-        val response = transport.execute("GET", path, null)
-        requireSuccess(response)
-        val repositories = JSONArray(response.body)
-        return (0 until repositories.length()).mapNotNull { index ->
-            val item = repositories.optJSONObject(index) ?: return@mapNotNull null
-            val fullName = item.optString("full_name")
-            val defaultBranch = item.optString("default_branch")
-            if (fullName.isBlank() || fullName == "null" ||
-                defaultBranch.isBlank() || defaultBranch == "null"
-            ) return@mapNotNull null
-            GitHubRepository(
-                fullName = fullName,
-                isPrivate = item.optBoolean("private"),
-                defaultBranch = defaultBranch
-            )
+        val result = mutableListOf<GitHubRepository>()
+        for (page in 1..MAX_DISCOVERY_PAGES) {
+            val path = "/user/repos?visibility=all&affiliation=owner%2Ccollaborator%2Corganization_member&sort=updated&per_page=$PAGE_SIZE&page=$page"
+            val response = transport.execute("GET", path, null)
+            requireSuccess(response)
+            val repositories = JSONArray(response.body)
+            for (index in 0 until repositories.length()) {
+                val item = repositories.optJSONObject(index) ?: continue
+                val fullName = item.optString("full_name")
+                val defaultBranch = item.optString("default_branch")
+                if (fullName.isBlank() || fullName == "null" ||
+                    defaultBranch.isBlank() || defaultBranch == "null"
+                ) continue
+                result += GitHubRepository(
+                    fullName = fullName,
+                    isPrivate = item.optBoolean("private"),
+                    defaultBranch = defaultBranch
+                )
+            }
+            if (repositories.length() < PAGE_SIZE) return result
         }
+        throw IllegalStateException("Repository discovery reached the safety limit of ${MAX_DISCOVERY_PAGES * PAGE_SIZE} entries")
     }
 
     fun listBranches(repository: String): List<GitHubBranch> {
         validateRepository(repository)
-        val response = transport.execute(
-            "GET",
-            "/repos/$repository/branches?per_page=100",
-            null
-        )
-        requireSuccess(response)
-        val branches = JSONArray(response.body)
-        return (0 until branches.length()).mapNotNull { index ->
-            val item = branches.optJSONObject(index) ?: return@mapNotNull null
-            val name = item.optString("name")
-            val sha = item.optJSONObject("commit")?.optString("sha").orEmpty()
-            if (name.isBlank() || name == "null" || sha.isBlank() || sha == "null") {
+        val result = mutableListOf<GitHubBranch>()
+        for (page in 1..MAX_DISCOVERY_PAGES) {
+            val response = transport.execute(
+                "GET",
+                "/repos/$repository/branches?per_page=$PAGE_SIZE&page=$page",
                 null
-            } else {
-                GitHubBranch(name, sha)
+            )
+            requireSuccess(response)
+            val branches = JSONArray(response.body)
+            for (index in 0 until branches.length()) {
+                val item = branches.optJSONObject(index) ?: continue
+                val name = item.optString("name")
+                val sha = item.optJSONObject("commit")?.optString("sha").orEmpty()
+                if (name.isBlank() || name == "null" || sha.isBlank() || sha == "null") continue
+                result += GitHubBranch(name, sha)
             }
+            if (branches.length() < PAGE_SIZE) return result
         }
+        throw IllegalStateException("Branch discovery reached the safety limit of ${MAX_DISCOVERY_PAGES * PAGE_SIZE} entries")
     }
 
     fun dispatchBuild(
