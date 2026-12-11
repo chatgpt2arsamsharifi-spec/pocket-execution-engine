@@ -101,7 +101,7 @@ class PeeLinkGitHubQueueClient(
         val path = "bridge/v1/results/${result.taskId}.json"
         val existing = readFile(path)
         val response = putFile(
-            path = path,
+            relativePath = path,
             content = result.toJson().toString(),
             sha = existing?.optString("sha")?.takeIf { !it.isNullOrBlank() && it != "null" },
             message = "PEE Link: result ${result.taskId}"
