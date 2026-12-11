@@ -195,8 +195,9 @@ A Task can be cancelled by publishing a control document at
 
 The device validates the protocol version and Task ID against the path. It
 checks for cancellation between Python execution steps and immediately after
-each step. Remote marker polling alone does not interrupt a step already in
-progress. The device's local Emergency Stop additionally cancels tagged
+each step, and applies a pending cancellation before attempting recovery from
+`needs_approval`. Remote marker polling alone does not interrupt a step already
+in progress. The device's local Emergency Stop additionally cancels tagged
 WorkManager jobs and propagates coroutine cancellation to the dedicated
 executor process, which attempts to terminate an active Python run. A cancelled
 Task is published with status `cancelled`, is not retried, and its requested
