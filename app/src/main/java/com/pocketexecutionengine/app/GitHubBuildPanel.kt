@@ -71,6 +71,9 @@ fun GitHubBuildPanel(
     var allowArtifactUploads by remember {
         mutableStateOf(bridgePreferences.getBoolean("allow_artifact_uploads", false))
     }
+    var allowRemoteWorkspaceOperations by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_remote_workspace_operations", false))
+    }
     var bridgeEnabled by remember {
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
@@ -440,6 +443,24 @@ fun GitHubBuildPanel(
                     }
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(
+                            checked = allowRemoteWorkspaceOperations,
+                            onCheckedChange = { enabled ->
+                                allowRemoteWorkspaceOperations = enabled
+                                bridgePreferences.edit()
+                                    .putBoolean("allow_remote_workspace_operations", enabled)
+                                    .commit()
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow remote workspace file operations")
+                            Text(
+                                "Off by default. Allows explicitly authorized Tasks to list, read, and write files only inside the app-private PEE workspace. Read/write permissions are checked per Task, overwrites require an explicit flag, and deletion is not supported.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
                             checked = allowArtifactUploads,
                             onCheckedChange = { enabled ->
                                 allowArtifactUploads = enabled
@@ -644,6 +665,7 @@ fun GitHubBuildPanel(
                                             clientId = clientId,
                                             allowRemotePython = allowRemotePython,
                                             allowArtifactUploads = allowArtifactUploads,
+                                            allowRemoteWorkspaceOperations = allowRemoteWorkspaceOperations,
                                             enabled = true
                                         )
                                         bridgeEnabled = true
