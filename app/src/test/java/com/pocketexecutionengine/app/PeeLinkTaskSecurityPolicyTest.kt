@@ -79,4 +79,27 @@ class PeeLinkTaskSecurityPolicyTest {
             task(operation = "run_shell"), now
         ))
     }
+
+    @Test fun rejectsStringInsteadOfBooleanPermission() {
+        val permissions = JSONObject().put("allow_python_execution", "true")
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
+            task(permissions = permissions), now
+        )!!.contains("boolean"))
+    }
+
+    @Test fun rejectsUnsafeArtifactOutputPathBeforeClaim() {
+        val outputs = JSONObject().put(
+            "include_paths",
+            JSONArray().put("../outside.txt")
+        )
+        val invalid = task().copy(outputRequirements = outputs)
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(invalid, now)!!.contains("unsafe output path"))
+    }
+
+    @Test fun rejectsTaskCreatedTooFarInFuture() {
+        val future = task(createdAt = now.plusSeconds(
+            PeeLinkTaskSecurityPolicy.MAX_FUTURE_CLOCK_SKEW_SECONDS + 1
+        ))
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(future, now)!!.contains("future"))
+    }
 }
