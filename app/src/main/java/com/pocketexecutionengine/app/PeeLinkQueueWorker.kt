@@ -186,8 +186,10 @@ class PeeLinkQueueWorker(
                 var cached = ledger.cachedResult(task.idempotencyKey)
                 val interruptedExecution = cached == null && ledger.isExecutionInProgress(task.idempotencyKey)
                 val pendingApprovedRerun = ledger.hasPendingApprovedRerun(task.idempotencyKey, task.taskId)
-                val cancellableCachedResult = cached?.status == PeeLinkStatus.NEEDS_APPROVAL ||
-                    (cached?.status == PeeLinkStatus.FAILED && cached.retryable)
+                val cancellableCachedResult = cached != null && (
+                    cached.status == PeeLinkStatus.NEEDS_APPROVAL ||
+                        (cached.status == PeeLinkStatus.FAILED && cached.retryable)
+                )
                 if ((cancellableCachedResult || interruptedExecution || pendingApprovedRerun) &&
                     queue.isCancellationRequested(task.taskId)
                 ) {
