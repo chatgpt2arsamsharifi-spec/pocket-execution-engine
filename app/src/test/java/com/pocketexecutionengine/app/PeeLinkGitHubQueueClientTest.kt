@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import java.util.Collections
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -45,7 +46,7 @@ class PeeLinkGitHubQueueClientTest {
     private class FakeTransport(
         private val handler: (String, String, String?) -> GitHubHttpResponse
     ) : GitHubHttpTransport {
-        val calls = mutableListOf<Triple<String, String, String?>>()
+        val calls = Collections.synchronizedList(mutableListOf<Triple<String, String, String?>>())
         override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
             calls += Triple(method, path, body)
             return handler(method, path, body)
