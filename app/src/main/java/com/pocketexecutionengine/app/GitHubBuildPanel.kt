@@ -426,10 +426,10 @@ fun GitHubBuildPanel(
                             onCheckedChange = { enabled ->
                                 allowRemotePython = enabled
                                 bridgePreferences.edit().putBoolean("allow_remote_python", enabled).commit()
-                                if (!enabled && bridgeEnabled) {
+                                if (!enabled && !allowRemoteWorkspaceOperations && bridgeEnabled) {
                                     PeeLinkQueueScheduler.disable(context)
                                     bridgeEnabled = false
-                                    buildStatus = "Automatic queue paused. Remote Python execution permission was disabled."
+                                    buildStatus = "Automatic queue paused because no remote execution capability remains enabled."
                                 }
                             }
                         )
@@ -449,6 +449,11 @@ fun GitHubBuildPanel(
                                 bridgePreferences.edit()
                                     .putBoolean("allow_remote_workspace_operations", enabled)
                                     .commit()
+                                if (!enabled && !allowRemotePython && bridgeEnabled) {
+                                    PeeLinkQueueScheduler.disable(context)
+                                    bridgeEnabled = false
+                                    buildStatus = "Automatic queue paused because no remote execution capability remains enabled."
+                                }
                             }
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -677,7 +682,7 @@ fun GitHubBuildPanel(
                                     }
                                 }
                             },
-                            enabled = connected && allowRemotePython && clientId.isNotBlank() &&
+                            enabled = connected && (allowRemotePython || allowRemoteWorkspaceOperations) && clientId.isNotBlank() &&
                                 selectedRepository != null && selectedBranch != null && !syncing
                         ) { Text(if (bridgeEnabled) "Update queue" else "Enable queue") }
                         OutlinedButton(
