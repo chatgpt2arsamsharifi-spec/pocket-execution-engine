@@ -194,6 +194,24 @@ class PeeLinkGitHubQueueClient(
         require(task.expiresAt.isAfter(clock())) { "Task has expired" }
         if (ledger.isCompleted(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
 
+        // Reconcile an existing Task-scoped claim first. This preserves
+        // ownership created by older PEE versions before global reservations
+        // existed, and prevents a new device from reserving its key ahead of
+        // the original owner.
+        val claimPath = "bridge/v1/claimed/${task.taskId}.json"
+        val priorTaskClaim = readFile(claimPath)
+        if (priorTaskClaim != null) {
+            val priorInspection = parseClaimInspection(
+                task.taskId,
+                JSONObject(decodeContent(priorTaskClaim)),
+                task.idempotencyKey
+            )
+            if (priorInspection.claimedBy != deviceId) {
+                ledger.recordClaimedByAnotherDevice(task.taskId)
+                return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
+            }
+        }
+
         // The global idempotency marker serializes different Task IDs that
         // represent the same logical operation. Contents create-only writes
         // provide the atomic winner; the Task-scoped marker remains as a
@@ -228,7 +246,11 @@ class PeeLinkGitHubQueueClient(
             else -> throw GitHubApiException(globalResponse.statusCode, globalResponse.body)
         }
 
-        val claimPath = "bridge/v1/claimed/${task.taskId}.json"
+        if (priorTaskClaim != null) {
+            ledger.recordClaimed(task.idempotencyKey)
+            return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
+        }
+
         val response = putFile(
             claimPath,
             envelope.toString(),
