@@ -82,6 +82,32 @@ class PeeLinkGitHubQueueClientTest {
             .toString())
 
     @Test
+    fun readsOnlyMatchingExplicitCancellationControlMarker() {
+        val control = JSONObject().put("protocol_version", "1.0").put("task_id", "task-00000001").put("action", "cancel")
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json?ref=main"))
+            contentResponse(control.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertTrue(client.isCancellationRequested("task-00000001"))
+    }
+
+    @Test
+    fun missingCancellationControlMeansContinue() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertFalse(client.isCancellationRequested("task-00000001"))
+    }
+
+    @Test
+    fun rejectsCancellationMarkerForDifferentTask() {
+        val control = JSONObject().put("protocol_version", "1.0").put("task_id", "task-00000002").put("action", "cancel")
+        val transport = FakeTransport { _, _, _ -> contentResponse(control.toString()) }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertThrows(IllegalArgumentException::class.java) { client.isCancellationRequested("task-00000001") }
+    }
+    @Test
     fun listsAndValidatesInboxTasks() {
         val expected = task()
         val transport = FakeTransport { method, path, _ ->
