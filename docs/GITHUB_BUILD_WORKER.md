@@ -204,3 +204,8 @@ This is intentionally conservative. It cannot reconstruct output lost in a crash
 The currently supported queue operation is deliberately limited to `run_python` in the default PEE workspace. Immediately before execution, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, requires the explicit `allow_python_execution` grant, rejects unknown permission flags, and accepts only `type` plus `source` on each execution step. The JSON Schema mirrors the closed permission and step shapes.
 
 These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
+
+
+### Task output and execution resource limits
+
+Bridge task stdout and stderr are captured in bounded buffers of at most 64 KiB per stream. The Result marks output truncation explicitly rather than allowing unbounded in-memory log growth. Output artifact paths are validated against the workspace-relative path policy before execution is accepted, and permission values must be actual JSON booleans. These are resource and protocol safeguards, not a process sandbox: Python can still consume CPU or memory, access files available to the app process, and use the app's network permissions. Hard interruption of arbitrary Python code and OS-enforced CPU/memory/network quotas remain unimplemented and require a separately isolated execution architecture.
