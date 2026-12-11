@@ -228,12 +228,6 @@ class PeeLinkQueueWorker(
         val logs = JSONArray()
         val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
-        val beforeSnapshot = try {
-            WorkspaceSnapshot.capture(workspace)
-        } catch (error: Exception) {
-            errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace before execution"))
-            null
-        }
         var exitCode = 0
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
@@ -242,6 +236,13 @@ class PeeLinkQueueWorker(
         if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
         val python = Python.getInstance()
         python.getModule("pee_runtime").callAttr("configure_workspace", workspace.absolutePath)
+
+        val beforeSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace before execution"))
+            null
+        }
 
         for (index in 0 until task.executionSteps.length()) {
             val step = task.executionSteps.getJSONObject(index)
