@@ -169,7 +169,9 @@ class PeeExecutorSession internal constructor(
             "Python timeout is outside the supported range"
         }
 
-        val timeoutMillis = timeoutSeconds * 1_000L + TERMINATION_GRACE_MILLIS
+        val stepDeadlineMillis = timeoutSeconds * 1_000L + TERMINATION_GRACE_MILLIS
+        val timeoutMillis = hardDeadlineMillis?.let { minOf(stepDeadlineMillis, it.coerceAtLeast(1L)) }
+            ?: stepDeadlineMillis
         val response = withTimeoutOrNull(timeoutMillis) {
             suspendCancellableCoroutine { continuation ->
                 pending.set(continuation)
