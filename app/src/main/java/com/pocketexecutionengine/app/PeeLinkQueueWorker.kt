@@ -188,15 +188,17 @@ class PeeLinkQueueWorker(
                 if ((cached?.status == PeeLinkStatus.NEEDS_APPROVAL || interruptedExecution) &&
                     queue.isCancellationRequested(task.taskId)
                 ) {
-                    val cancelled = cached?.copy(
-                        status = PeeLinkStatus.CANCELLED,
-                        completedAt = Instant.now(),
-                        retryable = false,
-                        errors = JSONArray(cached.errors.toString()).put(
-                            JSONObject().put("type", "owner_cancelled")
-                                .put("message", "Owner cancellation was received while the Task awaited recovery approval")
+                    val cancelled = if (cached != null) {
+                        cached.copy(
+                            status = PeeLinkStatus.CANCELLED,
+                            completedAt = Instant.now(),
+                            retryable = false,
+                            errors = JSONArray(cached.errors.toString()).put(
+                                JSONObject().put("type", "owner_cancelled")
+                                    .put("message", "Owner cancellation was received while the Task awaited recovery approval")
+                            )
                         )
-                    ) ?: PeeLinkResult(
+                    } else PeeLinkResult(
                         taskId = task.taskId,
                         status = PeeLinkStatus.CANCELLED,
                         startedAt = null,
