@@ -48,6 +48,13 @@ class WorkspaceRuntimeTests(unittest.TestCase):
         self.assertEqual(result["error"]["type"], "ValueError")
         self.assertIn("bad input", result["stderr"])
 
+    def test_task_output_is_bounded(self):
+        result = json.loads(run_task("print('x' * 200000)"))
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(result["output_truncated"])
+        self.assertLessEqual(len(result["stdout"]), 64 * 1024)
+        self.assertIn("PEE output truncated", result["stdout"])
+
     def test_relative_file_io_uses_workspace(self):
         run_code("open('created.txt', 'w').write('local')")
         self.assertEqual(read_file("created.txt"), "local")
