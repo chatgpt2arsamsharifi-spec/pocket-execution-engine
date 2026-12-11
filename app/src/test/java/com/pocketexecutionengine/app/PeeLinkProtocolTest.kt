@@ -35,6 +35,41 @@ class PeeLinkProtocolTest {
         assertEquals(1, encoded.getJSONArray("execution_steps").length())
     }
 
+
+    @Test
+    fun schedulingFieldsRoundTripWithSafeDefaults() {
+        val parsed = PeeLinkTask.fromJson(taskJson())
+        assertEquals(50, parsed.priority)
+        assertTrue(parsed.notBefore == null)
+        assertEquals(0, parsed.dependsOn.length())
+
+        val scheduledJson = taskJson()
+            .put("priority", 90)
+            .put("not_before", "2026-12-10T10:30:00Z")
+            .put("depends_on", JSONArray().put("task-00000002"))
+        val scheduled = PeeLinkTask.fromJson(scheduledJson)
+        assertEquals(90, scheduled.priority)
+        assertEquals(Instant.parse("2026-12-10T10:30:00Z"), scheduled.notBefore)
+        assertEquals("task-00000002", scheduled.dependsOn.getString(0))
+        assertEquals(90, scheduled.toJson().getInt("priority"))
+    }
+
+    @Test
+    fun rejectsInvalidPriorityAndDependencyGraphEntries() {
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkTask.fromJson(taskJson().put("priority", 101))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkTask.fromJson(taskJson().put("depends_on", JSONArray().put("task-00000001")))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkTask.fromJson(taskJson().put(
+                "depends_on",
+                JSONArray().put("task-00000002").put("task-00000002")
+            ))
+        }
+    }
+
     @Test
     fun rejectsUnknownProtocolVersion() {
         val json = taskJson().put("protocol_version", "2.0")
