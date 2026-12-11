@@ -687,15 +687,25 @@ class PeeLinkQueueWorker(
                             ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
                         }
                     )
-                    executeTask(
-                        task = task,
-                        queue = queue,
-                        deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
-                        deviceInputDownloadsEnabled = allowInputDownloads
-                    ) {
-                        isStopped || !prefs.getBoolean("enabled", false) ||
-                            queue.isCancellationRequested(task.taskId)
-                    }.also {
+                    val taskExecutionResult = try {
+                        executeTask(
+                            task = task,
+                            queue = queue,
+                            deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
+                            deviceInputDownloadsEnabled = allowInputDownloads
+                        ) {
+                            isStopped || !prefs.getBoolean("enabled", false) ||
+                                queue.isCancellationRequested(task.taskId)
+                        }
+                    } catch (transportFailure: PeeLinkInputTransportException) {
+                        // Input downloads are completed before project code or workspace
+                        // operations run. The materializer has not committed any files yet,
+                        // so clear the execution journal and let normal transport retry logic
+                        // handle the original GitHub/IO failure.
+                        ledger.clearExecutionStarted(task.idempotencyKey)
+                        throw transportFailure.original
+                    }
+                    taskExecutionResult.also {
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                         ledger.clearExecutionStarted(task.idempotencyKey)
@@ -866,6 +876,7 @@ class PeeLinkQueueWorker(
                 )
             }
         } catch (error: Exception) {
+            if (error is PeeLinkInputTransportException) throw error
             return inputFailureResult(
                 task,
                 started,
