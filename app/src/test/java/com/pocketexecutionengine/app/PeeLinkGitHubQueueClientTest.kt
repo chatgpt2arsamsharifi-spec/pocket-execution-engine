@@ -386,8 +386,11 @@ class PeeLinkGitHubQueueClientTest {
     fun recognizesClaimAlreadyOwnedByThisDeviceAfterRestart() {
         val ledger = FakeLedger()
         val envelope = JSONObject()
+            .put("protocol_version", "1.0")
             .put("claimed_by", "device-0000001")
             .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_at", now.toString())
         val transport = FakeTransport { method, path, _ ->
             if (method == "PUT") GitHubHttpResponse(422, "already exists")
             else contentResponse(envelope.toString())
@@ -400,6 +403,27 @@ class PeeLinkGitHubQueueClientTest {
         )
         assertTrue(ledger.isClaimed("idem-00000001"))
         assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+
+    @Test
+    fun rejectsClaimWhoseIdempotencyKeyDoesNotMatchTask() {
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-99999999")
+            .put("claimed_by", "device-0000001")
+            .put("claimed_at", now.toString())
+        val transport = FakeTransport { method, _, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.claimTask(task(), "device-0000001")
+        }
     }
 
     @Test
@@ -415,7 +439,12 @@ class PeeLinkGitHubQueueClientTest {
     @Test
     fun doesNotTakeClaimOwnedByAnotherDevice() {
         val ledger = FakeLedger()
-        val envelope = JSONObject().put("claimed_by", "device-other-001")
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.toString())
         val transport = FakeTransport { method, _, _ ->
             if (method == "PUT") GitHubHttpResponse(422, "already exists")
             else contentResponse(envelope.toString())
