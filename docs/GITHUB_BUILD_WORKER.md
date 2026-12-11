@@ -39,7 +39,7 @@ The selected GitHub authorization must be able to access the chosen repository a
 5. PEE reads run status, job status, and bounded step details.
 6. PEE retrieves only artifacts belonging to that exact run.
 
-Artifact download and extraction, local Kotlin project inspection, repository discovery, explicit workspace publishing, and fixed build dispatch/monitoring are implemented in code, subject to CI and device validation. Bounded detailed log presentation, retry strategy, pagination for very large GitHub Contents API inbox/artifact listings, and a complete end-to-end local-workspace build lifecycle remain unfinished. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
+Artifact download and extraction, local Kotlin project inspection, repository discovery, explicit workspace publishing, and fixed build dispatch/monitoring are implemented in code, subject to CI and device validation. Inbox discovery now walks the Git Trees API directory hierarchy, avoiding the Contents API 1,000-entry directory cap and failing explicitly if GitHub reports a truncated tree. Pagination or bounded listing for very large artifact listings, bounded detailed log presentation, retry strategy, and a complete end-to-end local-workspace build lifecycle remain unfinished. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
 
 ## Security and reliability
 
