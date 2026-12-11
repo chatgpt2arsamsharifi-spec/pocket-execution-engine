@@ -29,6 +29,9 @@ interface PeeLinkTaskLedger {
     fun isExecutionInProgress(idempotencyKey: String): Boolean = false
     fun markExecutionStarted(idempotencyKey: String) {}
     fun clearExecutionStarted(idempotencyKey: String) {}
+    fun hasPendingApprovedRerun(idempotencyKey: String): Boolean = false
+    fun markPendingApprovedRerun(idempotencyKey: String) {}
+    fun clearPendingApprovedRerun(idempotencyKey: String) {}
 }
 
 /**
@@ -430,6 +433,24 @@ class SharedPreferencesPeeLinkTaskLedger(
     override fun clearExecutionStarted(idempotencyKey: String) {
         check(preferences.edit().remove("execution_started_" + idempotencyKey).commit()) {
             "Could not clear PEE Link execution journal"
+        }
+    }
+
+    @Synchronized
+    override fun hasPendingApprovedRerun(idempotencyKey: String): Boolean =
+        preferences.getBoolean("approved_rerun_pending_" + idempotencyKey, false)
+
+    @Synchronized
+    override fun markPendingApprovedRerun(idempotencyKey: String) {
+        check(preferences.edit().putBoolean("approved_rerun_pending_" + idempotencyKey, true).commit()) {
+            "Could not persist PEE Link one-time rerun approval journal"
+        }
+    }
+
+    @Synchronized
+    override fun clearPendingApprovedRerun(idempotencyKey: String) {
+        check(preferences.edit().remove("approved_rerun_pending_" + idempotencyKey).commit()) {
+            "Could not clear PEE Link one-time rerun approval journal"
         }
     }
 
