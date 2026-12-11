@@ -50,6 +50,40 @@ class WorkspaceSnapshotTest {
     }
 
     @Test
+    fun rejectsDirectoriesThatExceedTheSnapshotEntryLimitBeforeSorting() {
+        val root = temporary.newFolder("wide-workspace")
+        repeat(WorkspaceSnapshot.MAX_DIRECTORY_ENTRIES + 1) { index ->
+            java.io.File(root, "entry-$index.txt").writeText("")
+        }
+
+        try {
+            WorkspaceSnapshot.capture(root)
+            fail("Expected oversized directory to be rejected")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("entry snapshot limit"))
+        }
+    }
+
+    @Test
+    fun rejectsWorkspaceTreesThatExceedTheSnapshotDepthLimit() {
+        val root = temporary.newFolder("deep-workspace")
+        var current = root
+        repeat(WorkspaceSnapshot.MAX_DIRECTORY_DEPTH + 1) { index ->
+            current = java.io.File(current, "level-$index").apply {
+                assertTrue("Could not create nested directory", mkdir())
+            }
+        }
+        java.io.File(current, "leaf.txt").writeText("deep")
+
+        try {
+            WorkspaceSnapshot.capture(root)
+            fail("Expected excessive directory depth to be rejected")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("maximum directory depth"))
+        }
+    }
+
+    @Test
     fun outputPathValidationRejectsTraversalAndSensitiveTargets() {
         listOf("../secret.txt", "/absolute.txt", "folder\\secret.txt", ".env", "folder/id_rsa", "build/out.txt").forEach { path ->
             try {

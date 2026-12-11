@@ -38,6 +38,7 @@ object PeeLinkQueueScheduler {
         clientId: String,
         allowRemotePython: Boolean,
         allowArtifactUploads: Boolean = false,
+        allowRemoteWorkspaceOperations: Boolean = false,
         enabled: Boolean
     ) {
         require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
@@ -50,12 +51,13 @@ object PeeLinkQueueScheduler {
             .putString("client_id", clientId.trim())
             .putBoolean("allow_remote_python", allowRemotePython)
             .putBoolean("allow_artifact_uploads", allowArtifactUploads)
+            .putBoolean("allow_remote_workspace_operations", allowRemoteWorkspaceOperations)
             .putBoolean("enabled", enabled)
         if (!prefs.contains("device_id")) editor.putString("device_id", UUID.randomUUID().toString())
         check(editor.commit()) { "Could not save PEE Link queue settings" }
 
         val manager = WorkManager.getInstance(context)
-        if (enabled && allowRemotePython) {
+        if (enabled && (allowRemotePython || allowRemoteWorkspaceOperations)) {
             val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
                 .addTag(EXECUTION_WORK_TAG)
                 .setConstraints(
@@ -102,7 +104,9 @@ object PeeLinkQueueScheduler {
     @Synchronized
     fun scheduleContinuation(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false) ||
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false)) ||
             prefs.getBoolean("continuation_pending", false)
         ) return
         val workName = UNIQUE_CONTINUATION_PREFIX + UUID.randomUUID()
@@ -180,7 +184,10 @@ object PeeLinkQueueScheduler {
     @Synchronized
     fun scheduleWakeAt(context: Context, wakeAt: Instant) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) return
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false))
+        ) return
         val now = Instant.now()
         if (!wakeAt.isAfter(now)) return
         val existingAt = prefs.getString("queue_wake_at", null)?.let {
@@ -301,7 +308,10 @@ class PeeLinkQueueWorker(
         PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
         PeeLinkQueueScheduler.reconcileScheduledWake(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false))
+        ) {
             return@withContext ListenableWorker.Result.success()
         }
 
@@ -334,7 +344,26 @@ class PeeLinkQueueWorker(
                 }
             )
             val now = Instant.now()
-            val allDiscoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
+            val allowRemoteWorkspaceOperations = prefs.getBoolean("allow_remote_workspace_operations", false)
+            val allowRemotePython = prefs.getBoolean("allow_remote_python", false)
+            val inboxTasks = queue.listInboxTasks()
+            inboxTasks.filter { task ->
+                (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
+                    (task.operationType == "run_python" && !allowRemotePython)
+            }.forEach { task ->
+                activity.record(
+                    task.taskId,
+                    "permission_wait",
+                    if (task.operationType == "workspace") {
+                        "Workspace Task is waiting for the device owner's workspace-operation opt-in"
+                    } else {
+                        "Python Task is waiting for the device owner's remote-Python opt-in"
+                    }
+                )
+            }
+            val allDiscoveredTasks = inboxTasks.filter { task ->
+                isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython)
+            }
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
                 val remoteResult = queue.readResult(task.taskId)
@@ -593,7 +622,11 @@ class PeeLinkQueueWorker(
                     cached = null
                 }
                 val executionResult = cached ?: run {
-                    val securityRejection = PeeLinkTaskSecurityPolicy.rejectionReason(task)
+                    val securityRejection = PeeLinkTaskSecurityPolicy.rejectionReason(
+                        task,
+                        deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
+                        devicePythonExecutionEnabled = allowRemotePython
+                    )
                     if (securityRejection != null) {
                         val rejected = PeeLinkResult(
                             taskId = task.taskId,
@@ -621,7 +654,7 @@ class PeeLinkQueueWorker(
                     // has started. A transport failure here is safe to retry and must not
                     // create a false interrupted-execution approval requirement.
                     val runningAt = Instant.now()
-                    activity.record(task.taskId, "running", "Preparing approved Python task locally")
+                    activity.record(task.taskId, "running", "Preparing approved local Task operation")
                     PeeLinkExecutionStart.begin(
                         publishRunning = {
                             queue.publishResult(
@@ -649,7 +682,7 @@ class PeeLinkQueueWorker(
                             ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
                         }
                     )
-                    executeTask(task) {
+                    executeTask(task, allowRemoteWorkspaceOperations) {
                         isStopped || !prefs.getBoolean("enabled", false) ||
                             queue.isCancellationRequested(task.taskId)
                     }.also {
@@ -764,15 +797,32 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun isSupportedTask(task: PeeLinkTask): Boolean =
-        PeeLinkTaskSecurityPolicy.rejectionReason(task) == null
+    private fun isSupportedTask(
+        task: PeeLinkTask,
+        deviceWorkspaceOperationsEnabled: Boolean,
+        devicePythonExecutionEnabled: Boolean
+    ): Boolean = PeeLinkTaskSecurityPolicy.rejectionReason(
+        task,
+        deviceWorkspaceOperationsEnabled = deviceWorkspaceOperationsEnabled,
+        devicePythonExecutionEnabled = devicePythonExecutionEnabled
+    ) == null
 
-    private suspend fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
+    private suspend fun executeTask(
+        task: PeeLinkTask,
+        deviceWorkspaceOperationsEnabled: Boolean,
+        cancellationRequested: () -> Boolean
+    ): PeeLinkResult {
+        if (task.operationType == "workspace") {
+            check(deviceWorkspaceOperationsEnabled) { "Remote workspace operations are disabled on this device" }
+            return executeWorkspaceTask(task, cancellationRequested)
+        }
         val started = Instant.now()
         val executionBudget = PeeLinkExecutionBudget(MAX_TASK_EXECUTION_MILLIS)
         val logs = JSONArray()
         val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
+        if (!workspace.exists()) workspace.mkdirs()
+        require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
         var exitCode = 0
         var cancelled = false
 
@@ -937,6 +987,83 @@ class PeeLinkQueueWorker(
             changedFiles = changedFiles,
             artifactManifest = artifactManifest,
             retryable = retryableFailure && !cancelled
+        )
+    }
+
+    private fun executeWorkspaceTask(
+        task: PeeLinkTask,
+        cancellationRequested: () -> Boolean
+    ): PeeLinkResult {
+        val started = Instant.now()
+        val workspace = File(App.instance.filesDir, "pee-workspace")
+        if (!workspace.exists()) workspace.mkdirs()
+        require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
+        val beforeSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            val completed = Instant.now()
+            return PeeLinkResult(
+                taskId = task.taskId,
+                status = PeeLinkStatus.FAILED,
+                startedAt = started,
+                completedAt = completed,
+                executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+                exitCode = 1,
+                structuredLogs = JSONArray(),
+                errors = JSONArray().put(
+                    JSONObject().put("type", "workspace_snapshot_error")
+                        .put("message", error.message ?: "Could not snapshot workspace before operation")
+                ),
+                testResults = JSONArray(),
+                changedFiles = JSONArray(),
+                artifactManifest = JSONArray(),
+                retryable = false
+            )
+        }
+
+        val operationResult = PeeLinkWorkspaceOperationExecutor.execute(
+            workspace = workspace,
+            steps = task.executionSteps,
+            permissions = task.permissionManifest,
+            cancellationRequested = cancellationRequested
+        )
+        val errors = JSONArray(operationResult.errors.toString())
+        var exitCode = if (operationResult.timedOut) {
+            PeeLinkWorkspaceOperationExecutor.TASK_TIMEOUT_EXIT_CODE
+        } else operationResult.exitCode
+        var cancelled = operationResult.cancelled || cancellationRequested()
+        val afterSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            exitCode = 1
+            errors.put(
+                JSONObject().put("type", "workspace_snapshot_error")
+                    .put("message", error.message ?: "Could not snapshot workspace after operation")
+            )
+            null
+        }
+        if (cancelled && errors.length() == 0) {
+            errors.put(JSONObject().put("type", "cancelled")
+                .put("message", "Owner requested Task cancellation"))
+        }
+        val completed = Instant.now()
+        return PeeLinkResult(
+            taskId = task.taskId,
+            status = when {
+                cancelled -> PeeLinkStatus.CANCELLED
+                exitCode == 0 -> PeeLinkStatus.COMPLETED
+                else -> PeeLinkStatus.FAILED
+            },
+            startedAt = started,
+            completedAt = completed,
+            executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+            exitCode = if (cancelled) null else exitCode,
+            structuredLogs = operationResult.structuredLogs,
+            errors = errors,
+            testResults = JSONArray(),
+            changedFiles = if (afterSnapshot != null) afterSnapshot.changesFrom(beforeSnapshot) else JSONArray(),
+            artifactManifest = JSONArray(),
+            retryable = false
         )
     }
 

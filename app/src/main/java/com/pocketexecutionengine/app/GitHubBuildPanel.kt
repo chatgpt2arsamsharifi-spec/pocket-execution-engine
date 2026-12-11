@@ -71,6 +71,9 @@ fun GitHubBuildPanel(
     var allowArtifactUploads by remember {
         mutableStateOf(bridgePreferences.getBoolean("allow_artifact_uploads", false))
     }
+    var allowRemoteWorkspaceOperations by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_remote_workspace_operations", false))
+    }
     var bridgeEnabled by remember {
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
@@ -423,10 +426,10 @@ fun GitHubBuildPanel(
                             onCheckedChange = { enabled ->
                                 allowRemotePython = enabled
                                 bridgePreferences.edit().putBoolean("allow_remote_python", enabled).commit()
-                                if (!enabled && bridgeEnabled) {
+                                if (!enabled && !allowRemoteWorkspaceOperations && bridgeEnabled) {
                                     PeeLinkQueueScheduler.disable(context)
                                     bridgeEnabled = false
-                                    buildStatus = "Automatic queue paused. Remote Python execution permission was disabled."
+                                    buildStatus = "Automatic queue paused because no remote execution capability remains enabled."
                                 }
                             }
                         )
@@ -434,6 +437,29 @@ fun GitHubBuildPanel(
                             Text("Allow remote Python execution")
                             Text(
                                 "Only enable for tasks from a repository you trust. Python runs with PEE app permissions and is not an OS sandbox.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowRemoteWorkspaceOperations,
+                            onCheckedChange = { enabled ->
+                                allowRemoteWorkspaceOperations = enabled
+                                bridgePreferences.edit()
+                                    .putBoolean("allow_remote_workspace_operations", enabled)
+                                    .commit()
+                                if (!enabled && !allowRemotePython && bridgeEnabled) {
+                                    PeeLinkQueueScheduler.disable(context)
+                                    bridgeEnabled = false
+                                    buildStatus = "Automatic queue paused because no remote execution capability remains enabled."
+                                }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow remote workspace file operations")
+                            Text(
+                                "Off by default. Allows explicitly authorized Tasks to list, read, and write files only inside the app-private PEE workspace. Read/write permissions are checked per Task, overwrites require an explicit flag, and deletion is not supported.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -644,6 +670,7 @@ fun GitHubBuildPanel(
                                             clientId = clientId,
                                             allowRemotePython = allowRemotePython,
                                             allowArtifactUploads = allowArtifactUploads,
+                                            allowRemoteWorkspaceOperations = allowRemoteWorkspaceOperations,
                                             enabled = true
                                         )
                                         bridgeEnabled = true
@@ -655,7 +682,7 @@ fun GitHubBuildPanel(
                                     }
                                 }
                             },
-                            enabled = connected && allowRemotePython && clientId.isNotBlank() &&
+                            enabled = connected && (allowRemotePython || allowRemoteWorkspaceOperations) && clientId.isNotBlank() &&
                                 selectedRepository != null && selectedBranch != null && !syncing
                         ) { Text(if (bridgeEnabled) "Update queue" else "Enable queue") }
                         OutlinedButton(
@@ -664,7 +691,7 @@ fun GitHubBuildPanel(
                                 buildStatus = "A queue check was scheduled."
                                 onStatus(buildStatus)
                             },
-                            enabled = connected && bridgeEnabled && allowRemotePython
+                            enabled = connected && bridgeEnabled && (allowRemotePython || allowRemoteWorkspaceOperations)
                         ) { Text("Check now") }
                         OutlinedButton(
                             onClick = {

@@ -133,12 +133,12 @@ The Android app now includes a WorkManager-backed queue consumer:
 - It polls the selected repository and branch under `bridge/v1/inbox/`.
 - Periodic background polling uses Android WorkManager's minimum interval of 15 minutes and requires network connectivity. Android battery policy can delay execution further; this is not instant delivery.
 - A manual "Check now" action schedules a one-time check.
-- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to remote Python execution.
-- Disconnecting GitHub or disabling the remote-execution permission cancels scheduled queue work.
-- Only `operation_type: "run_python"` is currently supported. The Task must also request `permission_manifest.allow_python_execution: true`, target the default PEE workspace, contain no requested test suite, and provide 1-10 execution steps.
-- Each step has the shape `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step.
-- The worker executes through the existing embedded Python runtime and returns structured stdout, stderr, exit code, and error information.
-- The worker claims tasks using a create-only claim marker and publishes a `running` Result before starting local Python execution, so the remote queue can distinguish active work from an unprocessed inbox item.
+- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to at least one capability: remote Python or structured workspace operations.
+- Disconnecting GitHub or disabling all enabled remote-execution capabilities cancels scheduled queue work.
+- Supported operation types are `run_python` and `workspace`. Python Tasks require both the device-level remote-Python switch and `permission_manifest.allow_python_execution: true`. Workspace Tasks require the independent device-level workspace switch plus explicit `allow_workspace_read` and `allow_workspace_write` booleans; each step is checked against its required grant.
+- Python steps use `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step. Workspace steps use the bounded `list_files`, `read_file`, and `write_file` vocabulary documented below.
+- Python Tasks execute through the dedicated embedded Python executor. Workspace Tasks use a separate file-operation engine and do not start Python. Both return structured logs, exit status, changed paths, and errors.
+- The worker claims Tasks using a create-only claim marker and publishes a `running` Result before starting the approved local operation, so the remote queue can distinguish active work from an unprocessed inbox item.
 - Completed results are cached locally before upload, and publication retries reuse the cached result instead of re-running code.
 - A claim marker plus the `running` Result does not guarantee exactly-once execution. If the process dies after code side effects but before the completed Result is cached, a retry may execute the Task again.
 - One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
@@ -153,7 +153,7 @@ The current implementation is a first executable slice, not the full PEE Link sp
 
 ### Workspace change reports and bounded artifact uploads
 
-After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files and 25 MiB total and excludes common build/cache folders, credential-like filenames, and common private/credential directories. These filename filters are not a secret scanner.
+After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files, 25 MiB total, 5,000 direct entries per directory, 10,000 entries across the tree, and 32 directory levels; oversized directories/trees fail explicitly before sorting their contents. It excludes common build/cache folders, credential-like filenames, and common private/credential directories. These filename filters are not a secret scanner.
 
 Artifact transfer is separately opt-in at two levels:
 - The device owner must enable **Allow task artifact uploads** in the PEE queue panel. It is off by default.
@@ -298,12 +298,43 @@ The wire format is defined in `protocol/peelink/v1/control.schema.json`, includi
 
 ## Execution security policy
 
-The currently supported queue operation is deliberately limited to `run_python` in the default PEE workspace. Immediately before execution, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, requires the explicit `allow_python_execution` grant, rejects unknown permission flags, and accepts only `type` plus `source` on each execution step. The JSON Schema mirrors the closed permission and step shapes.
+The queue supports two explicitly gated operation types in the default PEE workspace: `run_python` and `workspace`. Immediately before dispatch, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, checks the matching device-level and Task-level grants, rejects unknown permission flags, and accepts only the documented fields for each operation step. The JSON Schema mirrors the closed permission and step shapes.
 
 These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
 
 
-### Task output and execution resource limits
+### Structured workspace Tasks
+
+PEE Link v1 also supports `operation_type: "workspace"` without starting Python.
+This is a separate, deliberately small operation vocabulary:
+
+- `list_files`: list safe direct children of the workspace or a workspace-relative directory.
+- `read_file`: return UTF-8 text and a SHA-256 digest for one file.
+- `write_file`: create or replace one workspace-relative UTF-8 file. Every write must include an explicit boolean `overwrite`; replacing an existing file requires `overwrite: true`.
+
+Example read-only Task steps:
+
+```json
+{
+  "operation_type": "workspace",
+  "permission_manifest": {
+    "allow_workspace_read": true,
+    "allow_workspace_write": false
+  },
+  "execution_steps": [
+    { "type": "list_files", "path": "app/src/main" },
+    { "type": "read_file", "path": "README.md" }
+  ]
+}
+```
+
+The device owner must separately enable **Allow remote workspace file operations** in the PEE Link panel. That switch is off by default. Each Task must also provide explicit boolean `allow_workspace_read` and `allow_workspace_write` grants; the worker checks the required grant again immediately before dispatch. Workspace operations do not inherit or require the remote-Python permission.
+
+All paths are relative to the app-private `pee-workspace` directory. Absolute paths, traversal, symbolic-link traversal, excluded build/cache directories, and credential-like filenames are rejected or omitted. File reads are limited to 128 KiB per file and 256 KiB per Task; writes are limited to 128 KiB per file and 1 MiB per Task; directory listings return at most 200 direct children and reject directories with more than 5,000 entries before sorting/scanning; a Task has at most 10 operations. The workspace operation phase has a 60-second monotonic deadline checked before and after each operation; a deadline breach returns exit code 124 and `task_timeout`, preserving any earlier successful writes and their logs. The bounded before/after workspace snapshots use their own 2,000-file / 25 MiB scan limits. Each individual write uses a staged temporary file and backup/rollback path. A multi-operation Task is sequential but **not transactional**: if a later operation fails or cancellation arrives, earlier successful writes remain in the workspace. The Result reports the resulting changed paths so the owner can inspect partial progress. Deletion, shell commands, arbitrary filesystem access, and access outside the PEE workspace are not part of this operation vocabulary. The worker snapshots the workspace before and after the operation and reports changed paths in the Result.
+
+Workspace read permission can expose the selected file contents to the configured GitHub queue repository and anyone with access to that repository. Only enable the device switch for a repository and Task author you trust. This feature is not an OS sandbox; the separate Python operation remains more powerful and independently permission-gated.
+
+## Task output and execution resource limits
 
 Bridge task stdout and stderr are captured in bounded buffers of at most 64 KiB per stream. The Result marks output truncation explicitly rather than allowing unbounded in-memory log growth. Output artifact paths are validated against the workspace-relative path policy before execution is accepted, and permission values must be actual JSON booleans.
 

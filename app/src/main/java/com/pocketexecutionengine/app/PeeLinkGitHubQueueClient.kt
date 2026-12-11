@@ -375,7 +375,17 @@ class PeeLinkGitHubQueueClient(
         val task = PeeLinkTask.fromJson(JSONObject(decodeContent(taskFile)))
         require(task.taskId == taskId) { "Task ID does not match its inbox path" }
         require(task.expiresAt.isAfter(clock())) { "Expired Tasks cannot be approved for rerun" }
-        require(PeeLinkTaskSecurityPolicy.rejectionReason(task, clock()) == null) {
+        // This is an owner-issued review action, not execution. Validate the
+        // Task's own grants and shape here; the Worker independently enforces
+        // the current device-level opt-in again before any execution begins.
+        require(
+            PeeLinkTaskSecurityPolicy.rejectionReason(
+                task,
+                clock(),
+                deviceWorkspaceOperationsEnabled = true,
+                devicePythonExecutionEnabled = true
+            ) == null
+        ) {
             "Task no longer satisfies the execution security policy"
         }
         val currentResult = readResult(taskId)

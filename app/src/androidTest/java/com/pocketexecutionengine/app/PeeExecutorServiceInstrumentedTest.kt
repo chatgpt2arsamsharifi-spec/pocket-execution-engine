@@ -22,7 +22,7 @@ class PeeExecutorServiceInstrumentedTest {
             PeeExecutorClient.execute(context, "print(6 * 7)", timeoutSeconds = 10)
         )
 
-        assertEquals(0, result.getInt("exit_code"))
+        assertEquals("Executor response: $result", 0, result.getInt("exit_code"))
         assertEquals("42", result.getString("stdout").trim())
     }
 
@@ -31,10 +31,10 @@ class PeeExecutorServiceInstrumentedTest {
         val session = PeeExecutorClient.openSession(context)
         try {
             val first = JSONObject(session.execute("pee_session_value = 41", timeoutSeconds = 10))
-            assertEquals(0, first.getInt("exit_code"))
+            assertEquals("First step response: $first", 0, first.getInt("exit_code"))
 
             val second = JSONObject(session.execute("print(pee_session_value + 1)", timeoutSeconds = 10))
-            assertEquals(0, second.getInt("exit_code"))
+            assertEquals("Second step response: $second", 0, second.getInt("exit_code"))
             assertEquals("42", second.getString("stdout").trim())
         } finally {
             session.close()
@@ -46,7 +46,7 @@ class PeeExecutorServiceInstrumentedTest {
         val warmup = JSONObject(
             PeeExecutorClient.execute(context, "print('executor-ready')", timeoutSeconds = 15)
         )
-        assertEquals(0, warmup.getInt("exit_code"))
+        assertEquals("Warmup response: $warmup", 0, warmup.getInt("exit_code"))
 
         val timedOut = JSONObject(
             PeeExecutorClient.execute(
@@ -61,7 +61,7 @@ class PeeExecutorServiceInstrumentedTest {
         val restarted = JSONObject(
             PeeExecutorClient.execute(context, "print('executor-restarted')", timeoutSeconds = 10)
         )
-        assertEquals(0, restarted.getInt("exit_code"))
+        assertEquals("Restart response: $restarted", 0, restarted.getInt("exit_code"))
         assertTrue(restarted.getString("stdout").contains("executor-restarted"))
     }
 }

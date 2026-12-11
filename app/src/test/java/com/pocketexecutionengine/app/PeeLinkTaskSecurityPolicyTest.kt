@@ -33,34 +33,50 @@ class PeeLinkTaskSecurityPolicyTest {
         retryPolicy = JSONObject()
     )
 
+
+    private fun rejection(
+        task: PeeLinkTask,
+        workspaceEnabled: Boolean = false,
+        pythonEnabled: Boolean = true
+    ) = PeeLinkTaskSecurityPolicy.rejectionReason(
+        task,
+        now,
+        deviceWorkspaceOperationsEnabled = workspaceEnabled,
+        devicePythonExecutionEnabled = pythonEnabled
+    )
+
+    private fun workspaceTask(
+        permissions: JSONObject = JSONObject()
+            .put("allow_workspace_read", true)
+            .put("allow_workspace_write", false),
+        steps: JSONArray = JSONArray().put(
+            JSONObject().put("type", "list_files").put("path", "")
+        )
+    ) = task(permissions = permissions, steps = steps, operation = "workspace")
+
     @Test fun acceptsFreshTaskWithExplicitExecutionPermission() {
-        assertNull(PeeLinkTaskSecurityPolicy.rejectionReason(task(), now))
+        assertNull(rejection(task()))
     }
 
     @Test fun rejectsExpiredTaskAtExecutionBoundary() {
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(expiresAt = now), now
-        )!!.contains("expired"))
+        assertTrue(rejection(task(expiresAt = now))!!.contains("expired"))
     }
 
     @Test fun rejectsExcessiveTaskLifetime() {
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(expiresAt = now.plusSeconds(PeeLinkTaskSecurityPolicy.MAX_TASK_LIFETIME_SECONDS + 1)), now
-        )!!.contains("lifetime"))
+        assertTrue(rejection(task(expiresAt = now.plusSeconds(PeeLinkTaskSecurityPolicy.MAX_TASK_LIFETIME_SECONDS + 1)))!!.contains("lifetime"))
     }
 
     @Test fun rejectsUnknownPermissionFlags() {
         val permissions = JSONObject()
             .put("allow_python_execution", true)
             .put("allow_filesystem_root", true)
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(permissions = permissions), now
-        )!!.contains("unsupported permission"))
+        assertTrue(rejection(task(permissions = permissions))!!.contains("unsupported permission"))
     }
 
     @Test fun rejectsMissingExecutionPermission() {
-        assertNotNull(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(permissions = JSONObject().put("allow_artifact_upload", true)), now
+        assertNotNull(rejection(
+            task(permissions = JSONObject().put("allow_artifact_upload", true)),
+            pythonEnabled = true
         ))
     }
 
@@ -69,15 +85,11 @@ class PeeLinkTaskSecurityPolicyTest {
             JSONObject().put("type", "run_python").put("source", "print(1)")
                 .put("shell_command", "dangerous")
         )
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(steps = steps), now
-        )!!.contains("unsupported fields"))
+        assertTrue(rejection(task(steps = steps))!!.contains("unsupported fields"))
     }
 
     @Test fun rejectsUnsupportedOperation() {
-        assertNotNull(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(operation = "run_shell"), now
-        ))
+        assertNotNull(rejection(task(operation = "run_shell")))
     }
 
     @Test fun rejectsStringInsteadOfBooleanPermission() {
@@ -93,13 +105,89 @@ class PeeLinkTaskSecurityPolicyTest {
             JSONArray().put("../outside.txt")
         )
         val invalid = task().copy(outputRequirements = outputs)
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(invalid, now)!!.contains("unsafe output path"))
+        assertTrue(rejection(invalid)!!.contains("unsafe output path"))
     }
 
     @Test fun rejectsTaskCreatedTooFarInFuture() {
         val future = task(createdAt = now.plusSeconds(
             PeeLinkTaskSecurityPolicy.MAX_FUTURE_CLOCK_SKEW_SECONDS + 1
         ))
-        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(future, now)!!.contains("future"))
+        assertTrue(rejection(future)!!.contains("future"))
+    }
+
+    @Test fun rejectsPythonTaskWhenDeviceOptInIsOff() {
+        val reason = rejection(task(), pythonEnabled = false)
+        assertTrue(reason!!.contains("disabled on this device"))
+    }
+
+    @Test fun rejectsWorkspaceTaskWhenDeviceOptInIsOff() {
+        val reason = rejection(workspaceTask(), workspaceEnabled = false, pythonEnabled = true)
+        assertTrue(reason!!.contains("workspace operations are disabled"))
+    }
+
+    @Test fun acceptsReadOnlyWorkspaceTaskWithBothDeviceAndTaskGrant() {
+        assertNull(rejection(workspaceTask(), workspaceEnabled = true, pythonEnabled = false))
+    }
+
+    @Test fun acceptsWriteTaskOnlyWithExplicitWriteGrantAndOverwriteChoice() {
+        val steps = JSONArray().put(
+            JSONObject().put("type", "write_file").put("path", "notes/result.txt")
+                .put("content", "hello").put("overwrite", false)
+        )
+        val permissions = JSONObject().put("allow_workspace_read", false)
+            .put("allow_workspace_write", true)
+        assertNull(rejection(workspaceTask(permissions, steps), workspaceEnabled = true, pythonEnabled = false))
+    }
+
+    @Test fun rejectsWorkspaceWriteWithoutTaskWriteGrant() {
+        val steps = JSONArray().put(
+            JSONObject().put("type", "write_file").put("path", "notes/result.txt")
+                .put("content", "hello").put("overwrite", false)
+        )
+        val permissions = JSONObject().put("allow_workspace_read", true)
+            .put("allow_workspace_write", false)
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
+            workspaceTask(permissions, steps), now, deviceWorkspaceOperationsEnabled = true
+        )!!.contains("write permission"))
+    }
+
+    @Test fun rejectsWorkspaceWriteWithoutExplicitOverwriteBoolean() {
+        val steps = JSONArray().put(
+            JSONObject().put("type", "write_file").put("path", "notes/result.txt")
+                .put("content", "hello")
+        )
+        val permissions = JSONObject().put("allow_workspace_read", false)
+            .put("allow_workspace_write", true)
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
+            workspaceTask(permissions, steps), now, deviceWorkspaceOperationsEnabled = true
+        )!!.contains("overwrite"))
+    }
+
+    @Test fun rejectsUnsafeWorkspacePathsAndUnknownStepFields() {
+        val permissions = JSONObject().put("allow_workspace_read", true)
+            .put("allow_workspace_write", false)
+        val unsafe = JSONArray().put(JSONObject().put("type", "read_file").put("path", "../private.txt"))
+        val extra = JSONArray().put(JSONObject().put("type", "list_files").put("path", "")
+            .put("recursive", true))
+        assertTrue(rejection(workspaceTask(permissions, unsafe), workspaceEnabled = true, pythonEnabled = false)!!.contains("unsafe path"))
+        assertTrue(rejection(workspaceTask(permissions, extra), workspaceEnabled = true, pythonEnabled = false)!!.contains("unsupported fields"))
+    }
+
+    @Test fun rejectsWorkspacePermissionValuesThatAreNotBooleans() {
+        val permissions = JSONObject().put("allow_workspace_read", "true")
+            .put("allow_workspace_write", false)
+        assertTrue(rejection(workspaceTask(permissions), workspaceEnabled = true, pythonEnabled = false)!!.contains("boolean"))
+    }
+
+    @Test fun rejectsOversizedWorkspaceWriteContent() {
+        val steps = JSONArray().put(
+            JSONObject().put("type", "write_file").put("path", "large.txt")
+                .put("content", "x".repeat(128 * 1024 + 1)).put("overwrite", false)
+        )
+        val permissions = JSONObject().put("allow_workspace_read", false)
+            .put("allow_workspace_write", true)
+        assertTrue(PeeLinkTaskSecurityPolicy.rejectionReason(
+            workspaceTask(permissions, steps), now, deviceWorkspaceOperationsEnabled = true
+        )!!.contains("exceeds"))
     }
 }
