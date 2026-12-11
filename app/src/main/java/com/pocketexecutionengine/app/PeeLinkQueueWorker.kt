@@ -352,61 +352,66 @@ class PeeLinkQueueWorker(
             null
         }
 
-        for (index in 0 until task.executionSteps.length()) {
-            if (executionBudget.isExpired()) {
-                exitCode = TASK_TIMEOUT_EXIT_CODE
-                errors.put(
-                    JSONObject().put("type", "task_timeout")
-                        .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+        val executorSession = PeeExecutorClient.openSession(applicationContext)
+        try {
+            for (index in 0 until task.executionSteps.length()) {
+                if (executionBudget.isExpired()) {
+                    exitCode = TASK_TIMEOUT_EXIT_CODE
+                    errors.put(
+                        JSONObject().put("type", "task_timeout")
+                            .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+                    )
+                    break
+                }
+                if (cancellationRequested()) {
+                    cancelled = true
+                    errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
+                    break
+                }
+                val step = task.executionSteps.getJSONObject(index)
+                require(step.optString("type") == "run_python") {
+                    "Unsupported execution step type"
+                }
+                val source = step.optString("source")
+                require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
+                    "Python source is empty or exceeds the 128 KiB task limit"
+                }
+                val response = JSONObject(
+                    executorSession.execute(source, MAX_STEP_TIMEOUT_SECONDS)
                 )
-                break
+                val stdout = response.optString("stdout")
+                val stderr = response.optString("stderr")
+                if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
+                if (stderr.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stderr").put("text", stderr.take(MAX_LOG_CHARS)))
+                if (response.optBoolean("output_truncated", false)) {
+                    errors.put(
+                        JSONObject().put("type", "output_truncated")
+                            .put("step", index)
+                            .put("message", "Captured task output exceeded the 64 KiB per-stream limit and was truncated")
+                    )
+                }
+                if (cancellationRequested()) {
+                    cancelled = true
+                    errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
+                    break
+                }
+                if (executionBudget.isExpired()) {
+                    exitCode = TASK_TIMEOUT_EXIT_CODE
+                    errors.put(
+                        JSONObject().put("type", "task_timeout")
+                            .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+                    )
+                    break
+                }
+                if (response.optInt("exit_code", 1) != 0) {
+                    exitCode = response.optInt("exit_code", 1)
+                    val error = response.optJSONObject("error") ?: JSONObject().put("message", "Python task failed")
+                    errors.put(error.put("step", index))
+                    break
+                }
             }
-            if (cancellationRequested()) {
-                cancelled = true
-                errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
-                break
-            }
-            val step = task.executionSteps.getJSONObject(index)
-            require(step.optString("type") == "run_python") {
-                "Unsupported execution step type"
-            }
-            val source = step.optString("source")
-            require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
-                "Python source is empty or exceeds the 128 KiB task limit"
-            }
-            val response = JSONObject(
-                PeeExecutorClient.execute(applicationContext, source, MAX_STEP_TIMEOUT_SECONDS)
-            )
-            val stdout = response.optString("stdout")
-            val stderr = response.optString("stderr")
-            if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
-            if (stderr.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stderr").put("text", stderr.take(MAX_LOG_CHARS)))
-            if (response.optBoolean("output_truncated", false)) {
-                errors.put(
-                    JSONObject().put("type", "output_truncated")
-                        .put("step", index)
-                        .put("message", "Captured task output exceeded the 64 KiB per-stream limit and was truncated")
-                )
-            }
-            if (cancellationRequested()) {
-                cancelled = true
-                errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
-                break
-            }
-            if (executionBudget.isExpired()) {
-                exitCode = TASK_TIMEOUT_EXIT_CODE
-                errors.put(
-                    JSONObject().put("type", "task_timeout")
-                        .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
-                )
-                break
-            }
-            if (response.optInt("exit_code", 1) != 0) {
-                exitCode = response.optInt("exit_code", 1)
-                val error = response.optJSONObject("error") ?: JSONObject().put("message", "Python task failed")
-                errors.put(error.put("step", index))
-                break
-            }
+        } finally {
+            executorSession.close()
         }
 
         val afterSnapshot = try {

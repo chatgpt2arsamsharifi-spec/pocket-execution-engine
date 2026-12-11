@@ -27,6 +27,21 @@ class PeeExecutorServiceInstrumentedTest {
     }
 
     @Test
+    fun oneSessionPreservesPythonNamespaceAcrossSteps() = runBlocking(Dispatchers.IO) {
+        val session = PeeExecutorClient.openSession(context)
+        try {
+            val first = JSONObject(session.execute("pee_session_value = 41", timeoutSeconds = 10))
+            assertEquals(0, first.getInt("exit_code"))
+
+            val second = JSONObject(session.execute("print(pee_session_value + 1)", timeoutSeconds = 10))
+            assertEquals(0, second.getInt("exit_code"))
+            assertEquals("42", second.getString("stdout").trim())
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun hardDeadlineKillsUnresponsiveProcessAndNextRequestRestartsIt() = runBlocking(Dispatchers.IO) {
         val warmup = JSONObject(
             PeeExecutorClient.execute(context, "print('executor-ready')", timeoutSeconds = 15)
