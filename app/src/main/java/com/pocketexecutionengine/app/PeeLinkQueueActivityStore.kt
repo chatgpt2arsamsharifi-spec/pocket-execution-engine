@@ -33,7 +33,8 @@ class PeeLinkQueueActivityStore(context: Context) {
         val latestForTask = existing.firstOrNull { it.optString("task_id") == taskId }
         // Polling repeats stable states. Keep the journal focused on transitions
         // rather than adding an identical event every 15-minute queue cycle.
-        if (latestForTask?.optString("status") == status &&
+        if (latestForTask != null &&
+            latestForTask.optString("status") == status &&
             latestForTask.optString("detail") == safeDetail
         ) return
 
