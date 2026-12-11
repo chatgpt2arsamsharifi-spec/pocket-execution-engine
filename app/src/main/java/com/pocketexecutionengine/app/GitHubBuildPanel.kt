@@ -62,6 +62,9 @@ fun GitHubBuildPanel(
     var allowRemotePython by remember {
         mutableStateOf(bridgePreferences.getBoolean("allow_remote_python", false))
     }
+    var allowArtifactUploads by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_artifact_uploads", false))
+    }
     var bridgeEnabled by remember {
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
@@ -330,6 +333,22 @@ fun GitHubBuildPanel(
                             )
                         }
                     }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowArtifactUploads,
+                            onCheckedChange = { enabled ->
+                                allowArtifactUploads = enabled
+                                bridgePreferences.edit().putBoolean("allow_artifact_uploads", enabled).commit()
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow task artifact uploads")
+                            Text(
+                                "Off by default. Uploads require this device setting, task permission_manifest.allow_artifact_upload=true, and exact output_requirements.include_paths entries.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                     Text(
                         if (bridgeEnabled) "Automatic polling enabled · WorkManager checks about every 15 minutes when network is available."
                         else "Automatic polling is off.",
@@ -381,6 +400,7 @@ fun GitHubBuildPanel(
                                             branch = branch.name,
                                             clientId = clientId,
                                             allowRemotePython = allowRemotePython,
+                                            allowArtifactUploads = allowArtifactUploads,
                                             enabled = true
                                         )
                                         bridgeEnabled = true
