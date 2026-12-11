@@ -21,6 +21,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 object PeeLinkQueueScheduler {
     const val PREFS = "pee_bridge_settings"
@@ -96,7 +98,8 @@ class PeeLinkQueueWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): ListenableWorker.Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): ListenableWorker.Result = processMutex.withLock {
+        withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
@@ -153,6 +156,7 @@ class PeeLinkQueueWorker(
             throw cancelled
         } catch (error: Exception) {
             ListenableWorker.Result.retry()
+        }
         }
     }
 
@@ -215,6 +219,7 @@ class PeeLinkQueueWorker(
     }
 
     companion object {
+        private val processMutex = Mutex()
         private const val MAX_TASKS_PER_CYCLE = 3
         private const val MAX_STEPS = 10
         private const val MAX_SOURCE_BYTES = 128 * 1024
