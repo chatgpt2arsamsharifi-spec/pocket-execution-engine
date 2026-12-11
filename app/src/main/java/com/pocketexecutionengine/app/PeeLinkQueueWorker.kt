@@ -598,9 +598,12 @@ class PeeLinkQueueWorker(
                     task,
                     queue,
                     executionResult,
-                    prefs.getBoolean("allow_artifact_uploads", false)
+                    prefs.getBoolean("allow_artifact_uploads", false),
+                    onProgress = { progress ->
+                        // Persist each successful artifact before attempting the next transfer.
+                        ledger.cacheResult(task.idempotencyKey, progress)
+                    }
                 ).also {
-                    // Preserve artifact progress so a network retry never reruns Python.
                     ledger.cacheResult(task.idempotencyKey, it)
                 }
                 queue.publishResult(result, task.idempotencyKey)
@@ -847,28 +850,32 @@ class PeeLinkQueueWorker(
         task: PeeLinkTask,
         queue: PeeLinkGitHubQueueClient,
         executionResult: PeeLinkResult,
-        deviceArtifactUploadsEnabled: Boolean
+        deviceArtifactUploadsEnabled: Boolean,
+        onProgress: (PeeLinkResult) -> Unit = {}
     ): PeeLinkResult {
         if (!deviceArtifactUploadsEnabled ||
             !task.permissionManifest.optBoolean("allow_artifact_upload", false)
         ) return executionResult
 
         val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
-        val errors = JSONArray(executionResult.errors.toString())
-        val manifest = JSONArray(executionResult.artifactManifest.toString())
+        val progress = PeeLinkArtifactUploadProgress(executionResult, onProgress)
         if (allowlist.length() > MAX_ARTIFACT_PATHS) {
-            errors.put(JSONObject().put("type", "artifact_policy_error")
-                .put("message", "Task requested more than $MAX_ARTIFACT_PATHS output paths"))
-            return executionResult.copy(errors = errors)
+            progress.recordError(
+                JSONObject().put("type", "artifact_policy_error")
+                    .put("message", "Task requested more than $MAX_ARTIFACT_PATHS output paths")
+            )
+            return progress.result()
         }
 
         val changedEntries = (0 until executionResult.changedFiles.length()).mapNotNull { index ->
             executionResult.changedFiles.optJSONObject(index)
         }.filter { it.optString("change") == "added" || it.optString("change") == "modified" }
             .associateBy { it.optString("path") }
-        val alreadyPublished = (0 until manifest.length()).mapNotNull { index ->
-            manifest.optJSONObject(index)
-        }.associate { it.optString("path") to it.optString("sha256") }
+        val alreadyPublished = progress.result().artifactManifest.let { currentManifest ->
+            (0 until currentManifest.length()).mapNotNull { index ->
+                currentManifest.optJSONObject(index)
+            }.associate { it.optString("path") to it.optString("sha256") }
+        }
 
         var uploadedBytes = 0
         val workspace = File(App.instance.filesDir, "pee-workspace")
@@ -890,10 +897,11 @@ class PeeLinkQueueWorker(
                 require(uploadedBytes + bytes.size <= MAX_ARTIFACT_TOTAL_BYTES) {
                     "Task artifact output exceeds the 2 MiB total upload limit"
                 }
-                manifest.put(queue.uploadArtifact(task.taskId, path, bytes))
+                val uploaded = queue.uploadArtifact(task.taskId, path, bytes)
+                progress.recordArtifact(uploaded)
                 uploadedBytes += bytes.size
             } catch (error: IllegalArgumentException) {
-                errors.put(
+                progress.recordError(
                     JSONObject()
                         .put("type", "artifact_policy_error")
                         .put("path", path.take(240))
@@ -901,7 +909,7 @@ class PeeLinkQueueWorker(
                 )
             }
         }
-        return executionResult.copy(artifactManifest = manifest, errors = errors)
+        return progress.result()
     }
 
     companion object {
