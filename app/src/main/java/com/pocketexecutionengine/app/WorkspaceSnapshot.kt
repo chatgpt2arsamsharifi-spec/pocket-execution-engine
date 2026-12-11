@@ -44,7 +44,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
             val canonicalRoot = root.canonicalFile
             val files = linkedMapOf<String, WorkspaceFileRecord>()
             var scannedBytes = 0L
-            var scannedEntries = 0
+            var scannedEntries = 0L
 
             fun visit(directory: File, relativeDirectory: String, depth: Int) {
                 require(depth <= MAX_DIRECTORY_DEPTH) {
@@ -54,7 +54,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                 require(children.size <= MAX_DIRECTORY_ENTRIES) {
                     "Workspace directory exceeds the $MAX_DIRECTORY_ENTRIES entry snapshot limit"
                 }
-                scannedEntries += children.size
+                scannedEntries += children.size.toLong()
                 require(scannedEntries <= MAX_SCANNED_ENTRIES) {
                     "Workspace snapshot exceeds the $MAX_SCANNED_ENTRIES scanned-entry limit"
                 }
