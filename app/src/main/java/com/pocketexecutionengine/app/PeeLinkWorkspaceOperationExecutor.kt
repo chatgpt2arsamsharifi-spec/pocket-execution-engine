@@ -101,6 +101,9 @@ object PeeLinkWorkspaceOperationExecutor {
                         val entries = JSONArray()
                         val children = directory.listFiles()
                             ?: throw IllegalStateException("Cannot list workspace directory")
+                        require(children.size <= MAX_LIST_SCAN_ENTRIES) {
+                            "Workspace directory exceeds the $MAX_LIST_SCAN_ENTRIES entry scan limit"
+                        }
                         val eligible = children.sortedBy { it.name }.filter { child ->
                             if (isSymbolicLink(child)) return@filter false
                             val childPath = if (relative.isBlank()) child.name else "$relative/${child.name}"
