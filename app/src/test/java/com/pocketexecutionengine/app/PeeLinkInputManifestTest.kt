@@ -209,6 +209,44 @@ class PeeLinkInputManifestTest {
         assertFalse(File(root, "new").exists())
     }
 
+    @Test fun rejectsWorkspaceRootWhenItIsASymbolicLink() {
+        val actual = temporary.newFolder("actual-workspace")
+        val linked = File(temporary.root, "linked-workspace")
+        Files.createSymbolicLink(linked.toPath(), actual.toPath())
+        val bytes = "root".toByteArray()
+        val manifest = listOf(PeeLinkInputFile("input.txt", bytes.size, digest(bytes)))
+
+        try {
+            PeeLinkInputMaterializer.materialize(linked, "task-00000001", manifest, { _, _ -> bytes })
+            fail("Expected symbolic-link workspace root rejection")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("workspace root"))
+        }
+        assertFalse(File(actual, "input.txt").exists())
+    }
+
+    @Test fun preservesGitHubRateLimitRetryMetadataInTransportFailure() {
+        val root = temporary.newFolder("workspace")
+        val bytes = "input".toByteArray()
+        val manifest = listOf(PeeLinkInputFile("input.txt", bytes.size, digest(bytes)))
+        val retryAt = java.time.Instant.parse("2026-12-11T12:05:00Z")
+        val rateLimit = GitHubApiException(429, "rate limited", retryAt)
+
+        try {
+            PeeLinkInputMaterializer.materialize(
+                root,
+                "task-00000001",
+                manifest,
+                download = { _, _ -> throw rateLimit }
+            )
+            fail("Expected rate-limit transport failure")
+        } catch (expected: PeeLinkInputTransportException) {
+            assertSame(rateLimit, expected.original)
+            assertEquals(retryAt, (expected.original as GitHubApiException).retryAt)
+        }
+        assertFalse(File(root, "input.txt").exists())
+    }
+
     @Test fun rejectsSymbolicLinkParentsWithoutWritingOutsideWorkspace() {
         val root = temporary.newFolder("workspace")
         val outside = temporary.newFolder("outside")
