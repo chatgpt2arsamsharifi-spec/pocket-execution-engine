@@ -38,7 +38,10 @@ data class PeeLinkTask(
     val requestedTests: JSONArray,
     val outputRequirements: JSONObject,
     val permissionManifest: JSONObject,
-    val retryPolicy: JSONObject
+    val retryPolicy: JSONObject,
+    val priority: Int = 50,
+    val notBefore: Instant? = null,
+    val dependsOn: JSONArray = JSONArray()
 ) {
     init {
         require(protocolVersion == CURRENT_VERSION) { "Unsupported PEE Link protocol version" }
@@ -48,6 +51,15 @@ data class PeeLinkTask(
         require(expiresAt.isAfter(createdAt)) { "expires_at must be after created_at" }
         require(executionSteps.length() <= MAX_STEPS) { "Too many execution_steps" }
         require(requestedTests.length() <= MAX_TESTS) { "Too many requested_tests" }
+        require(priority in 0..100) { "priority must be between 0 and 100" }
+        require(dependsOn.length() <= MAX_DEPENDENCIES) { "Too many task dependencies" }
+        val dependencyIds = (0 until dependsOn.length()).map { index ->
+            val dependencyId = dependsOn.optString(index)
+            require(TOKEN_PATTERN.matches(dependencyId)) { "Invalid dependency Task ID" }
+            require(dependencyId != taskId) { "A Task cannot depend on itself" }
+            dependencyId
+        }
+        require(dependencyIds.distinct().size == dependencyIds.size) { "Duplicate task dependency" }
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -64,11 +76,15 @@ data class PeeLinkTask(
         .put("output_requirements", JSONObject(outputRequirements.toString()))
         .put("permission_manifest", JSONObject(permissionManifest.toString()))
         .put("retry_policy", JSONObject(retryPolicy.toString()))
+        .put("priority", priority)
+        .putNullable("not_before", notBefore?.toString())
+        .put("depends_on", JSONArray(dependsOn.toString()))
 
     companion object {
         const val CURRENT_VERSION = "1.0"
         const val MAX_STEPS = 100
         const val MAX_TESTS = 100
+        const val MAX_DEPENDENCIES = 10
         private val TOKEN_PATTERN = Regex("[A-Za-z0-9._:-]{8,128}")
         private val OPERATION_PATTERN = Regex("[a-z][a-z0-9_]{1,63}")
 
@@ -89,7 +105,11 @@ data class PeeLinkTask(
                 requestedTests = json.getJSONArray("requested_tests"),
                 outputRequirements = json.getJSONObject("output_requirements"),
                 permissionManifest = json.getJSONObject("permission_manifest"),
-                retryPolicy = json.getJSONObject("retry_policy")
+                retryPolicy = json.getJSONObject("retry_policy"),
+                priority = json.optInt("priority", 50),
+                notBefore = json.optString("not_before").takeUnless { it.isBlank() || it == "null" }
+                    ?.let(Instant::parse),
+                dependsOn = json.optJSONArray("depends_on") ?: JSONArray()
             )
         }
     }
