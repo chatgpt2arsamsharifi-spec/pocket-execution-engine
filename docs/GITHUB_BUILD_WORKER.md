@@ -171,3 +171,22 @@ Attempt counters, cached execution Results, and the next retry timestamp are per
 Only declared retryable exit codes are retried. Python exceptions and all other exit codes remain terminal unless the Task author explicitly includes their process exit code. GitHub transport failures remain WorkManager-level retries and use the cached Result rather than consuming another Python attempt. This remains at-least-once execution: a process crash after external side effects but before the result cache is committed can still repeat those side effects.
 
 Physical-device behavior, Doze timing, and real GitHub queue retry cycles remain unverified until tested on an Android device.
+
+## Task cancellation
+
+A Task can be cancelled by publishing a control document at
+`bridge/v1/control/{task_id}.json` on the selected queue branch:
+
+```json
+{
+  "protocol_version": "1.0",
+  "task_id": "task-00000001",
+  "action": "cancel"
+}
+```
+
+The device validates the protocol version and Task ID against the path. It
+checks for cancellation between Python execution steps and immediately after
+each step. A marker cannot forcibly interrupt arbitrary Python currently
+blocked inside one step. A cancelled Task is published with status `cancelled`,
+is not retried, and its requested artifacts are not uploaded.
