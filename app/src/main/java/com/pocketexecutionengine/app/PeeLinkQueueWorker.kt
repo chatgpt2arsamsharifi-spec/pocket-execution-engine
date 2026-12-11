@@ -393,6 +393,14 @@ class PeeLinkQueueWorker(
                 errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
                 break
             }
+            if (executionBudget.isExpired()) {
+                exitCode = TASK_TIMEOUT_EXIT_CODE
+                errors.put(
+                    JSONObject().put("type", "task_timeout")
+                        .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+                )
+                break
+            }
             if (response.optInt("exit_code", 1) != 0) {
                 exitCode = response.optInt("exit_code", 1)
                 val error = response.optJSONObject("error") ?: JSONObject().put("message", "Python task failed")
