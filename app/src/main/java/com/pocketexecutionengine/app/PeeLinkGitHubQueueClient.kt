@@ -294,10 +294,23 @@ class PeeLinkGitHubQueueClient(
      * reported for owner review only; it is never automatically stolen because
      * GitHub Contents API markers do not provide a safe execution lease/CAS.
      */
-    fun inspectClaim(taskId: String): PeeLinkClaimInspection? {
+    fun inspectClaim(taskId: String, idempotencyKey: String? = null): PeeLinkClaimInspection? {
         validateTaskId(taskId)
-        val file = readFile("bridge/v1/claimed/$taskId.json") ?: return null
-        return parseClaimInspection(taskId, JSONObject(decodeContent(file)), null)
+        val taskClaim = readFile("bridge/v1/claimed/$taskId.json")
+        if (taskClaim != null) {
+            return parseClaimInspection(taskId, JSONObject(decodeContent(taskClaim)), idempotencyKey)
+        }
+
+        // A crash or transient API failure may leave the global reservation
+        // committed before the Task-scoped audit marker. Use the global
+        // envelope for diagnostics in that narrow recovery window, but only
+        // accept it when both its Task ID and idempotency key match this Task.
+        val key = idempotencyKey ?: return null
+        require(key.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Invalid idempotency key for claim inspection"
+        }
+        val globalClaim = readFile("bridge/v1/claimed/idempotency/$key.json") ?: return null
+        return parseClaimInspection(taskId, JSONObject(decodeContent(globalClaim)), key)
     }
 
     private fun parseClaimInspection(
