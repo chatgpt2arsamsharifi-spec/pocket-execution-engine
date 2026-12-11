@@ -314,6 +314,30 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun artifactRetryUpdatesExistingFileUsingItsBlobSha() {
+        val bytes = byteArrayOf(10, 20, 30)
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> contentResponse("old", "artifact-existing-sha")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/artifacts/task-00000001/output.bin"))
+                    assertEquals("artifact-existing-sha", JSONObject(body!!).getString("sha"))
+                    assertArrayEquals(bytes, Base64Wire.decode(JSONObject(body).getString("content")))
+                    GitHubHttpResponse(200, """{"commit":{"sha":"artifact-updated"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(
+            "artifact-updated",
+            client.uploadArtifact("task-00000001", "output.bin", bytes).getString("commit_sha")
+        )
+    }
+
+    @Test
     fun artifactUploadRejectsTraversalBeforeNetwork() {
         val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
         val client = PeeLinkGitHubQueueClient(
