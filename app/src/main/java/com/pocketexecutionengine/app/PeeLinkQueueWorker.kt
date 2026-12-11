@@ -836,14 +836,21 @@ class PeeLinkQueueWorker(
             null
         }
         val manifestFiles = PeeLinkInputManifest.parse(task.inputManifest)
+        if (task.operationType == "workspace" && beforeSnapshot == null) {
+            return inputFailureResult(
+                task, started, workspace, beforeSnapshot,
+                "workspace_snapshot_error",
+                "Could not snapshot the workspace before Task operations"
+            )
+        }
         if (manifestFiles.isNotEmpty() && beforeSnapshot == null) {
             return inputFailureResult(
-                task, started, workspace, beforeSnapshot, cancellationRequested,
+                task, started, workspace, beforeSnapshot,
                 "workspace_snapshot_error",
                 "Could not snapshot the workspace before materializing Task inputs"
             )
         }
-        val materializedInputs = try {
+        try {
             if (manifestFiles.isEmpty()) JSONArray()
             else {
                 check(deviceInputDownloadsEnabled) { "Task input downloads are disabled on this device" }
@@ -864,7 +871,6 @@ class PeeLinkQueueWorker(
                 started,
                 workspace,
                 beforeSnapshot,
-                cancellationRequested,
                 if (error is PeeLinkInputCancelledException) "cancelled" else "input_materialization_error",
                 error.message ?: "Could not materialize Task inputs"
             )
@@ -1106,11 +1112,10 @@ class PeeLinkQueueWorker(
         started: Instant,
         workspace: File,
         beforeSnapshot: WorkspaceSnapshot?,
-        cancellationRequested: () -> Boolean,
         errorType: String,
         message: String
     ): PeeLinkResult {
-        val cancelled = errorType == "cancelled" || cancellationRequested()
+        val cancelled = errorType == "cancelled"
         val afterSnapshot = runCatching { WorkspaceSnapshot.capture(workspace) }.getOrNull()
         val completed = Instant.now()
         return PeeLinkResult(
