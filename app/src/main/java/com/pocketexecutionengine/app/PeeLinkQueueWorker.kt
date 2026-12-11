@@ -655,9 +655,9 @@ class PeeLinkQueueWorker(
                         activity.record(task.taskId, "failed", "Task rejected by execution security policy")
                         continue
                     }
-                    // Publish the observable running state before recording that Python
-                    // has started. A transport failure here is safe to retry and must not
-                    // create a false interrupted-execution approval requirement.
+                    // Publish the observable running state before recording that local
+                    // Task work has started. A transport failure here is safe to retry and
+                    // must not create a false interrupted-execution approval requirement.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Preparing approved local Task operation")
                     PeeLinkExecutionStart.begin(
@@ -698,10 +698,10 @@ class PeeLinkQueueWorker(
                                 queue.isCancellationRequested(task.taskId)
                         }
                     } catch (transportFailure: PeeLinkInputTransportException) {
-                        // Input downloads are completed before project code or workspace
-                        // operations run. The materializer has not committed any files yet,
-                        // so clear the execution journal and let normal transport retry logic
-                        // handle the original GitHub/IO failure.
+                        // Input downloads finish before project code or workspace operations.
+                        // The materializer rolls back any partial local writes before this
+                        // transport failure escapes, so it is safe to clear the start journal
+                        // and let normal GitHub/IO retry handling resume the Task.
                         ledger.clearExecutionStarted(task.idempotencyKey)
                         throw transportFailure.original
                     }
