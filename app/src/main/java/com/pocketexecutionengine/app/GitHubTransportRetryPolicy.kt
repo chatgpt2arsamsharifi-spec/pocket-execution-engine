@@ -45,7 +45,7 @@ object GitHubTransportRetryPolicy {
             normalized["x-ratelimit-remaining"] == "0" ||
                 responseBody.contains("rate limit", ignoreCase = true)
             )
-        if (statusCode !in transientStatuses && !rateLimited403) {
+        if ((statusCode == null || statusCode !in transientStatuses) && !rateLimited403) {
             return GitHubRetryDecision(false, 0)
         }
 
@@ -53,9 +53,11 @@ object GitHubTransportRetryPolicy {
         val resetEpoch = normalized["x-ratelimit-reset"]?.trim()?.toLongOrNull()
         val serverDelay = when {
             retryAfterSeconds != null && retryAfterSeconds >= 0 ->
-                retryAfterSeconds * 1_000L
-            rateLimited403 && resetEpoch != null ->
-                ((resetEpoch - nowEpochSeconds).coerceAtLeast(0)) * 1_000L
+                if (retryAfterSeconds <= MAX_AUTOMATIC_WAIT_MILLIS / 1_000L) retryAfterSeconds * 1_000L else Long.MAX_VALUE
+            rateLimited403 && resetEpoch != null -> {
+                val seconds = (resetEpoch - nowEpochSeconds).coerceAtLeast(0)
+                if (seconds <= MAX_AUTOMATIC_WAIT_MILLIS / 1_000L) seconds * 1_000L else Long.MAX_VALUE
+            }
             else -> null
         }
         if (serverDelay != null) {
