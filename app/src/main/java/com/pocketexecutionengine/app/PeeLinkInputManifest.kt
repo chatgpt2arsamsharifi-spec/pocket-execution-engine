@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -30,7 +31,10 @@ object PeeLinkInputManifest {
         require(json.keys().asSequence().all { it == "files" }) {
             "Input manifest contains unsupported fields"
         }
-        val files = json.optJSONArray("files") ?: JSONArray()
+        val files = if (json.has("files")) {
+            json.optJSONArray("files")
+                ?: throw IllegalArgumentException("Input manifest files must be an array")
+        } else JSONArray()
         require(files.length() <= MAX_FILES) {
             "Input manifest exceeds the $MAX_FILES file limit"
         }
@@ -73,6 +77,9 @@ object PeeLinkInputManifest {
 }
 
 class PeeLinkInputCancelledException : IllegalStateException("Owner requested Task cancellation")
+
+class PeeLinkInputTransportException(val original: Exception) :
+    IllegalStateException("Task input transport failed", original)
 
 /**
  * Downloads all inputs into memory, verifies the complete manifest, then
@@ -124,7 +131,14 @@ object PeeLinkInputMaterializer {
                 "Input manifest exceeds the total byte limit"
             }
             require(entry.sha256.matches(Regex("[a-f0-9]{64}"))) { "Invalid input SHA-256" }
-            val bytes = download(entry.path, entry.sizeBytes)
+            val bytes = try {
+                download(entry.path, entry.sizeBytes)
+            } catch (error: Exception) {
+                if (error is GitHubApiException || error is IOException) {
+                    throw PeeLinkInputTransportException(error)
+                }
+                throw error
+            }
             checkBoundary()
             require(bytes.size == entry.sizeBytes) {
                 "Input file size does not match the manifest: ${entry.path}"
@@ -163,7 +177,17 @@ object PeeLinkInputMaterializer {
                     target.canonicalFile.path.startsWith(root.path + File.separator)) {
                     "Input target traverses a symbolic link or escapes the workspace"
                 }
-                require(!target.exists()) { "Input target already exists; overwrite is not permitted: ${entry.path}" }
+                if (target.exists()) {
+                    require(target.isFile) { "Input target already exists and is not a regular file: ${entry.path}" }
+                    val (existingSize, existingDigest) = digestFile(target, entry.sizeBytes)
+                    require(existingSize == entry.sizeBytes.toLong() && existingDigest == entry.sha256) {
+                        "Input target already exists with different content; overwrite is not permitted: ${entry.path}"
+                    }
+                    // A previous interrupted attempt may already have committed this exact input.
+                    // Accept it without modifying the existing file.
+                    checkBoundary()
+                    continue
+                }
                 require(target.createNewFile()) {
                     "Input target was created concurrently; overwrite is not permitted: ${entry.path}"
                 }
@@ -189,6 +213,22 @@ object PeeLinkInputMaterializer {
                 .put("sha256", entry.sha256))
         }
         return manifest
+    }
+
+    private fun digestFile(file: File, maxBytes: Int): Pair<Long, String> {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var total = 0L
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count.toLong()
+                require(total <= maxBytes.toLong()) { "Existing input target exceeds its manifest size" }
+                digest.update(buffer, 0, count)
+            }
+        }
+        return total to digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun sha256(bytes: ByteArray): String =
