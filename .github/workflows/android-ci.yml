@@ -34,7 +34,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pin the runner image while the emulator action is validated; ubuntu-latest moved to 26.04 and the API 35 AVD stopped booting there.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - name: Checkout
