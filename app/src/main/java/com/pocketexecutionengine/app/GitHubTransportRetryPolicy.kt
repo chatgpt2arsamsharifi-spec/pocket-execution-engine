@@ -71,6 +71,36 @@ object GitHubTransportRetryPolicy {
         return backoff(attempt)
     }
 
+    fun rateLimitRetryAt(
+        statusCode: Int,
+        headers: Map<String, String>,
+        responseBody: String,
+        now: Instant = Instant.now()
+    ): Instant? {
+        val normalized = headers.mapKeys { it.key.lowercase(Locale.ROOT) }
+        val rateLimited403 = statusCode == 403 && (
+            normalized["x-ratelimit-remaining"] == "0" ||
+                responseBody.contains("rate limit", ignoreCase = true)
+            )
+        if (statusCode != 429 && !rateLimited403) return null
+
+        val retryAfter = normalized["retry-after"]?.trim()?.toLongOrNull()
+        val resetEpoch = normalized["x-ratelimit-reset"]?.trim()?.toLongOrNull()
+        val delaySeconds = when {
+            retryAfter != null && retryAfter > 0 -> retryAfter
+            rateLimited403 && resetEpoch != null -> (resetEpoch - now.epochSecond).coerceAtLeast(0)
+            else -> return null
+        }
+        // Keep malformed or implausibly distant server hints from creating
+        // effectively permanent WorkManager work.
+        if (delaySeconds !in 1..86_400) return null
+        return try {
+            now.plusSeconds(delaySeconds)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun backoff(attempt: Int): GitHubRetryDecision {
         val multiplier = 1L shl (attempt - 1).coerceAtLeast(0)
         return GitHubRetryDecision(
