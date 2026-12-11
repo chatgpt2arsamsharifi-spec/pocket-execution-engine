@@ -167,8 +167,10 @@ fun GitHubBuildPanel(
                     enabled = !approvingRerun,
                     onClick = {
                         val taskId = fetchedResult?.taskId
-                        val repository = selectedRepository
-                        val branch = selectedBranch
+                        // Approvals must target the exact repository/branch configured
+                        // for the background queue, not merely the current picker.
+                        val repository = bridgePreferences.getString("repository", null)
+                        val branch = bridgePreferences.getString("branch", null)
                         if (taskId != null && repository != null && branch != null) {
                             approvingRerun = true
                             scope.launch {
@@ -179,8 +181,8 @@ fun GitHubBuildPanel(
                                     )
                                     val approvalId = withContext(Dispatchers.IO) {
                                         PeeLinkGitHubQueueClient(
-                                            repository = repository.fullName,
-                                            branch = branch.name,
+                                            repository = repository,
+                                            branch = branch,
                                             tokenProvider = { provider() },
                                             ledger = SharedPreferencesPeeLinkTaskLedger(
                                                 context.getSharedPreferences(
