@@ -2,10 +2,12 @@ name: Android CI
 run-name: PEE ${{ inputs.request_id || github.run_id }} · ${{ inputs.operation || 'build_and_test' }}
 
 on:
+  # Feature branches are validated by pull_request to avoid running the same
+  # expensive Android build twice for push + PR events. Branches without an
+  # open PR can still be tested with workflow_dispatch.
   push:
     branches:
       - main
-      - "foundation/**"
   pull_request:
   workflow_dispatch:
     inputs:
