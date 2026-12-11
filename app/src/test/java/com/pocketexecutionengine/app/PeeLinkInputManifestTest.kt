@@ -57,6 +57,15 @@ class PeeLinkInputManifestTest {
         }
     }
 
+    @Test fun rejectsNonArrayFilesField() {
+        try {
+            PeeLinkInputManifest.parse(JSONObject().put("files", "input.txt"))
+            fail("Expected files array validation")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("array"))
+        }
+    }
+
     @Test fun rejectsUnknownFieldsInvalidHashesAndOversizedManifest() {
         val bytes = byteArrayOf(1)
         val unknown = JSONObject().put("files", JSONArray().put(
