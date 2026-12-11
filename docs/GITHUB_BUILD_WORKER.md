@@ -128,3 +128,26 @@ When the GitHub connector is available to the ChatGPT session, the assistant can
 The current ChatGPT environment does not provide a native custom MCP connection to this Android app, and the GitHub connector does not wake or invoke the phone. The existing loop is therefore: ChatGPT publishes a Task to the GitHub inbox, the opted-in PEE worker discovers it on its WorkManager schedule, PEE executes locally and publishes the Result, and ChatGPT reads the Result through its GitHub connector. Polling may be delayed by Android battery policy. This is a working transport design, not proof of a live end-to-end phone session; device authorization and physical-device execution remain unverified.
 
 Tests cover missing and completed Results, intermediate running state, mismatched Task IDs, unsupported protocol versions, binary artifact retrieval, hash/size mismatch, traversal, wrong Task scope, and size limits.
+
+
+## Task authoring, priority, and dependency scheduling
+
+ChatGPT is the Task author in this workflow. For this conversation, the GitHub connection can create the Task JSON directly in `bridge/v1/inbox/{task_id}.json`; the Android app then discovers it through the configured queue. No separate ChatGPT agent or second AI account is part of the design.
+
+Optional scheduling fields in PEE Link v1:
+- `priority`: integer from 0 to 100; defaults to 50. Higher priority runs first.
+- `not_before`: optional ISO-8601 timestamp. The worker leaves the Task queued until this time.
+- `depends_on`: up to 10 unique Task IDs. Every dependency must have a published Result with status `completed` before this Task is eligible.
+
+Within the eligible set, ordering is priority descending, then creation time ascending, then Task ID for deterministic tie-breaking. Unsupported tasks are filtered before the per-cycle cap, so they do not starve supported work. The worker still processes at most three Tasks per poll cycle.
+
+ChatGPT authoring checklist:
+1. Generate unique Task ID and idempotency key.
+2. Set protocol version to `1.0`, a bounded expiry, project workspace `default`, and an explicitly supported operation.
+3. Include the exact execution steps and requested outputs.
+4. Set `permission_manifest.allow_python_execution=true` only when the user has enabled remote Python execution on the phone.
+5. Set artifact permission only when needed; the phone also requires its separate artifact-upload opt-in.
+6. Use `priority`, `not_before`, and `depends_on` only when the workflow needs them.
+7. Publish the JSON file to the selected inbox branch and report the Task ID. Then read its Result from `bridge/v1/results/{task_id}.json` when PEE publishes it.
+
+Dependency Tasks are gated on a completed Result, not merely on a claim or running marker. If a dependency fails or never publishes a completed Result, dependent Tasks remain queued. This first scheduler does not automatically cancel dependents or resolve dependency cycles; authors should only reference already-created Tasks and avoid cycles.
