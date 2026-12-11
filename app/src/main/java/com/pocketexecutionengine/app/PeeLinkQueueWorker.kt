@@ -517,29 +517,37 @@ class PeeLinkQueueWorker(
                         activity.record(task.taskId, "failed", "Task rejected by execution security policy")
                         continue
                     }
-                    ledger.recordExecutionAttempt(task.idempotencyKey)
-                    ledger.markExecutionStarted(task.idempotencyKey)
-                    // Once the new execution journal is durable, the approval has
-                    // authorized exactly this attempt and cannot be reused.
-                    ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
-                    // Publish an observable running state before starting local execution.
+                    // Publish the observable running state before recording that Python
+                    // has started. A transport failure here is safe to retry and must not
+                    // create a false interrupted-execution approval requirement.
                     val runningAt = Instant.now()
-                    activity.record(task.taskId, "running", "Executing approved Python task locally")
-                    queue.publishResult(
-                        PeeLinkResult(
-                            taskId = task.taskId,
-                            status = PeeLinkStatus.RUNNING,
-                            startedAt = runningAt,
-                            completedAt = null,
-                            executionDurationMs = null,
-                            exitCode = null,
-                            structuredLogs = JSONArray(),
-                            errors = JSONArray(),
-                            testResults = JSONArray(),
-                            changedFiles = JSONArray(),
-                            artifactManifest = JSONArray(),
-                            retryable = true
-                        )
+                    activity.record(task.taskId, "running", "Preparing approved Python task locally")
+                    PeeLinkExecutionStart.begin(
+                        publishRunning = {
+                            queue.publishResult(
+                                PeeLinkResult(
+                                    taskId = task.taskId,
+                                    status = PeeLinkStatus.RUNNING,
+                                    startedAt = runningAt,
+                                    completedAt = null,
+                                    executionDurationMs = null,
+                                    exitCode = null,
+                                    structuredLogs = JSONArray(),
+                                    errors = JSONArray(),
+                                    testResults = JSONArray(),
+                                    changedFiles = JSONArray(),
+                                    artifactManifest = JSONArray(),
+                                    retryable = true
+                                )
+                            )
+                        },
+                        recordAttempt = { ledger.recordExecutionAttempt(task.idempotencyKey) },
+                        markExecutionStarted = { ledger.markExecutionStarted(task.idempotencyKey) },
+                        clearPendingApproval = {
+                            // Once the new execution journal is durable, the approval
+                            // has authorized exactly this attempt and cannot be reused.
+                            ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
+                        }
                     )
                     executeTask(task) {
                         isStopped || !prefs.getBoolean("enabled", false) ||
