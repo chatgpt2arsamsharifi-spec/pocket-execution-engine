@@ -325,3 +325,6 @@ The remote queue worker enforces a seven-minute monotonic-clock budget across th
 
 
 Claim inspection validates protocol version, Task ID, idempotency key, owner ID, and timestamp before trusting a remote marker; timestamps more than five minutes in the future are rejected.
+
+
+When a create-only claim collides, PEE validates the existing claim envelope against the inbox Task's exact idempotency key before classifying it as owned by this device or another device. Malformed or mismatched claim records are rejected and never treated as proof of ownership.
