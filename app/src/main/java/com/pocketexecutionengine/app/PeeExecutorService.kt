@@ -101,6 +101,7 @@ class PeeExecutorService : Service() {
             Python.getInstance().getModule("pee_runtime")
                 .callAttr("run_task", source, timeoutSeconds).toString()
         } catch (error: Exception) {
+            if (BuildConfig.DEBUG) Log.e(TAG, "Python task execution failed", error)
             JSONObject()
                 .put("exit_code", 1)
                 .put("stdout", "")
