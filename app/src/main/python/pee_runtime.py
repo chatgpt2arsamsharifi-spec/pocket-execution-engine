@@ -6,6 +6,7 @@ file operations are constrained to that directory.
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import json
 import os
 import sys
 import threading
@@ -95,3 +96,29 @@ def run_code(source: str) -> str:
     if err:
         return out + ("\n" if out and not out.endswith("\n") else "") + err
     return out or "(no output)"
+
+
+def run_task(source: str) -> str:
+    """Execute one Bridge task and return a structured JSON envelope."""
+    stdout, stderr = StringIO(), StringIO()
+    error = None
+    exit_code = 0
+    with _lock:
+        try:
+            if _workspace is not None:
+                os.chdir(_workspace)
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                exec(compile(source, "<pee-link-task>", "exec"), _namespace, _namespace)
+        except BaseException as exc:
+            exit_code = 1
+            error = {
+                "type": type(exc).__name__,
+                "message": str(exc)[:2000],
+            }
+            traceback.print_exc(file=stderr)
+    return json.dumps({
+        "exit_code": exit_code,
+        "stdout": stdout.getvalue(),
+        "stderr": stderr.getvalue(),
+        "error": error,
+    }, ensure_ascii=False)
