@@ -99,6 +99,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -wipe-data
           script: gradle --no-daemon :app:connectedDebugAndroidTest
 
       - name: Upload build and test reports
