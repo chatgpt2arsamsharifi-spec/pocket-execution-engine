@@ -207,12 +207,18 @@ class PeeLinkQueueWorker(
                     )
                     ledger.cacheResult(task.idempotencyKey, uncertain)
                     ledger.clearExecutionStarted(task.idempotencyKey)
+                    ledger.clearPendingApprovedRerun(task.idempotencyKey)
                     queue.publishResult(uncertain)
                     activity.record(task.taskId, "needs_approval", "Interrupted execution requires review; automatic replay blocked")
                     continue
                 }
                 if (cached?.status == PeeLinkStatus.NEEDS_APPROVAL) {
-                    val approved = queue.consumeRerunApproval(task.taskId)
+                    // A local pending marker closes the crash window after remote
+                    // approval consumption but before the next execution journal.
+                    val alreadyConsumed = ledger.hasPendingApprovedRerun(task.idempotencyKey)
+                    val approved = alreadyConsumed || queue.consumeRerunApproval(task.taskId).also { consumed ->
+                        if (consumed) ledger.markPendingApprovedRerun(task.idempotencyKey)
+                    }
                     if (!approved) {
                         activity.record(
                             task.taskId,
@@ -221,8 +227,6 @@ class PeeLinkQueueWorker(
                         )
                         continue
                     }
-                    // Consume the remote approval before clearing the ambiguous
-                    // Result. A later crash requires a new approval, never reuse.
                     ledger.clearExecutionStarted(task.idempotencyKey)
                     ledger.clearCachedResult(task.idempotencyKey)
                     cached = null
@@ -284,6 +288,9 @@ class PeeLinkQueueWorker(
                     }
                     ledger.recordExecutionAttempt(task.idempotencyKey)
                     ledger.markExecutionStarted(task.idempotencyKey)
+                    // Once the new execution journal is durable, the approval has
+                    // authorized exactly this attempt and cannot be reused.
+                    ledger.clearPendingApprovedRerun(task.idempotencyKey)
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Executing approved Python task locally")
