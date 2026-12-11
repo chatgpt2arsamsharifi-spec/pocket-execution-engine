@@ -89,6 +89,12 @@ object PeeLinkWorkspaceOperationExecutor {
                         .put("message", "Owner requested Task cancellation"))
                     break
                 }
+                // Cancellation checks may perform I/O. Re-check the monotonic
+                // deadline immediately before dispatching the next operation.
+                if (deadlineExpired()) {
+                    markTimedOut()
+                    break
+                }
                 val step = steps.getJSONObject(index)
                 val type = step.optString("type")
                 when (type) {
