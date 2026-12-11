@@ -8,10 +8,13 @@ import java.time.Instant
 class PeeLinkGitHubQueueClientTest {
     private class FakeLedger : PeeLinkTaskLedger {
         val states = mutableMapOf<String, String>()
+        val results = mutableMapOf<String, PeeLinkResult>()
         override fun isCompleted(idempotencyKey: String) = states[idempotencyKey] == "completed"
         override fun isClaimed(idempotencyKey: String) = states[idempotencyKey] == "claimed"
         override fun recordClaimed(idempotencyKey: String) { if (!isCompleted(idempotencyKey)) states[idempotencyKey] = "claimed" }
         override fun recordCompleted(idempotencyKey: String) { states[idempotencyKey] = "completed" }
+        override fun cachedResult(idempotencyKey: String) = results[idempotencyKey]
+        override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) { results[idempotencyKey] = result }
     }
 
     private class FakeTransport(
@@ -89,6 +92,13 @@ class PeeLinkGitHubQueueClientTest {
         assertEquals(1, tasks.size)
         assertEquals(expected.taskId, tasks.single().taskId)
         assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
+    }
+
+    @Test
+    fun treatsMissingInboxDirectoryAsEmptyQueue() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertTrue(client.listInboxTasks().isEmpty())
     }
 
     @Test
@@ -199,6 +209,7 @@ class PeeLinkGitHubQueueClientTest {
 
         assertEquals("result-commit", client.publishResult(result(), "idem-00000001"))
         assertTrue(ledger.isCompleted("idem-00000001"))
+        assertEquals(result(), ledger.cachedResult("idem-00000001"))
     }
 
     @Test
