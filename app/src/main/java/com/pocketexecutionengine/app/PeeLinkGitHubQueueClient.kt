@@ -453,7 +453,11 @@ class PeeLinkGitHubQueueClient(
 
     private fun requireSuccess(response: GitHubHttpResponse) {
         if (response.statusCode !in 200..299) {
-            throw GitHubApiException(response.statusCode, response.body)
+            throw GitHubApiException(
+                response.statusCode,
+                response.body,
+                GitHubTransportRetryPolicy.rateLimitRetryAt(response.statusCode, response.headers, response.body, clock())
+            )
         }
     }
 
