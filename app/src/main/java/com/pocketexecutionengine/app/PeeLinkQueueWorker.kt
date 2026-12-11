@@ -440,6 +440,7 @@ class PeeLinkQueueWorker(
                     break
                 }
                 if (isStopped || !prefs.getBoolean("enabled", false)) break
+                val taskRequiresInputDownloads = PeeLinkInputManifest.parse(task.inputManifest).isNotEmpty()
                 activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
 
                 when (queue.claimTask(task, deviceId)) {
@@ -695,6 +696,8 @@ class PeeLinkQueueWorker(
                             deviceInputDownloadsEnabled = allowInputDownloads
                         ) {
                             isStopped || !prefs.getBoolean("enabled", false) ||
+                                (taskRequiresInputDownloads &&
+                                    !prefs.getBoolean("allow_input_downloads", false)) ||
                                 queue.isCancellationRequested(task.taskId)
                         }
                     } catch (transportFailure: PeeLinkInputTransportException) {
