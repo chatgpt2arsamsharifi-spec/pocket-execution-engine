@@ -821,10 +821,8 @@ class PeeLinkQueueWorker(
         val logs = JSONArray()
         val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
-        require(workspace.exists() || workspace.mkdirs()) {
-            "Could not initialize the app-private PEE workspace"
-        }
-        require(workspace.isDirectory) { "PEE workspace path is not a directory" }
+        if (!workspace.exists()) workspace.mkdirs()
+        require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
         var exitCode = 0
         var cancelled = false
 
@@ -998,10 +996,8 @@ class PeeLinkQueueWorker(
     ): PeeLinkResult {
         val started = Instant.now()
         val workspace = File(App.instance.filesDir, "pee-workspace")
-        if (!workspace.exists()) {
-            require(workspace.mkdirs()) { "Could not initialize the app-private PEE workspace" }
-        }
-        require(workspace.isDirectory) { "PEE workspace path is not a directory" }
+        if (!workspace.exists()) workspace.mkdirs()
+        require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
         val beforeSnapshot = try {
             WorkspaceSnapshot.capture(workspace)
         } catch (error: Exception) {
