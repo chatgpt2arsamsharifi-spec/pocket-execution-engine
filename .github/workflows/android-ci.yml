@@ -113,8 +113,8 @@ jobs:
           script: |
             mkdir -p app/build/pee-diagnostics
             set +e
-            gradle --no-daemon :app:connectedDebugAndroidTest 2>&1 | tee app/build/pee-diagnostics/instrumented-tests.log
-            test_status=${PIPESTATUS[0]}
+            bash -o pipefail -c 'gradle --no-daemon :app:connectedDebugAndroidTest 2>&1 | tee app/build/pee-diagnostics/instrumented-tests.log'
+            test_status=$?
             adb logcat -d -v threadtime > app/build/pee-diagnostics/instrumented-logcat.txt
             grep -E "PeeExecutorService|python.stderr|python.stdout|AndroidRuntime|Chaquopy" app/build/pee-diagnostics/instrumented-logcat.txt | tail -n 250 || true
             exit "$test_status"
