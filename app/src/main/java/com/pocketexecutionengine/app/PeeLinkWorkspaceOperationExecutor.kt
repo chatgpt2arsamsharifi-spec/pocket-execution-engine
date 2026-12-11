@@ -26,19 +26,24 @@ object PeeLinkWorkspaceOperationExecutor {
     const val MAX_WRITE_BYTES = 128 * 1024
     const val MAX_TOTAL_WRITE_BYTES = 1024 * 1024
     const val MAX_LIST_ENTRIES = 200
+    const val MAX_LIST_SCAN_ENTRIES = 5_000
+    const val MAX_EXECUTION_TIME_MILLIS = 60_000L
+    const val TASK_TIMEOUT_EXIT_CODE = 124
 
     data class Result(
         val exitCode: Int,
         val structuredLogs: JSONArray,
         val errors: JSONArray,
-        val cancelled: Boolean
+        val cancelled: Boolean,
+        val timedOut: Boolean
     )
 
     fun execute(
         workspace: File,
         steps: JSONArray,
         permissions: JSONObject,
-        cancellationRequested: () -> Boolean = { false }
+        cancellationRequested: () -> Boolean = { false },
+        timeBudgetMillis: Long = MAX_EXECUTION_TIME_MILLIS
     ): Result {
         val logs = JSONArray()
         val errors = JSONArray()
@@ -46,6 +51,19 @@ object PeeLinkWorkspaceOperationExecutor {
         var totalWritten = 0
         var cancelled = false
         var exitCode = 0
+        var timedOut = false
+        val startedNanos = System.nanoTime()
+        require(timeBudgetMillis >= 0L) { "Workspace Task time budget cannot be negative" }
+        val deadlineNanos = startedNanos + timeBudgetMillis * 1_000_000L
+
+        fun deadlineExpired(): Boolean = System.nanoTime() >= deadlineNanos
+
+        fun markTimedOut() {
+            timedOut = true
+            exitCode = TASK_TIMEOUT_EXIT_CODE
+            errors.put(JSONObject().put("type", "task_timeout")
+                .put("message", "Workspace Task exceeded its ${timeBudgetMillis}ms execution budget"))
+        }
 
         try {
             require(steps.length() in 1..MAX_STEPS) {
@@ -59,6 +77,10 @@ object PeeLinkWorkspaceOperationExecutor {
             ) { "Workspace permissions must be explicit booleans" }
 
             for (index in 0 until steps.length()) {
+                if (deadlineExpired()) {
+                    markTimedOut()
+                    break
+                }
                 if (cancellationRequested()) {
                     cancelled = true
                     errors.put(JSONObject().put("type", "cancelled")
@@ -172,6 +194,10 @@ object PeeLinkWorkspaceOperationExecutor {
                     }
                     else -> throw IllegalArgumentException("Unsupported workspace operation at step $index")
                 }
+                if (deadlineExpired()) {
+                    markTimedOut()
+                    break
+                }
             }
         } catch (error: Exception) {
             exitCode = 1
@@ -180,7 +206,7 @@ object PeeLinkWorkspaceOperationExecutor {
                 .put("message", (error.message ?: error::class.java.simpleName).take(500)))
         }
 
-        return Result(exitCode, logs, errors, cancelled)
+        return Result(exitCode, logs, errors, cancelled, timedOut)
     }
 
     private fun requireOnlyKeys(step: JSONObject, allowed: Set<String>) {
