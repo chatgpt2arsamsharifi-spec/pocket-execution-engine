@@ -94,6 +94,42 @@ class PeeLinkGitHubQueueClientTest {
         assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
     }
 
+
+    @Test
+    fun readsPublishedResultAndChecksTaskIdentity() {
+        val expected = result()
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json?ref=main"))
+            contentResponse(expected.toJson().toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(PeeLinkStatus.COMPLETED, client.readResult("task-00000001")?.status)
+    }
+
+    @Test
+    fun missingDependencyResultIsNotConsideredCompleted() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(null, client.readResult("task-00000002"))
+    }
+
+    @Test
+    fun rejectsResultWhoseTaskIdDoesNotMatchRequestedPath() {
+        val other = result("task-00000002")
+        val transport = FakeTransport { _, _, _ -> contentResponse(other.toJson().toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.readResult("task-00000001")
+        }
+    }
+
     @Test
     fun treatsMissingInboxDirectoryAsEmptyQueue() {
         val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
