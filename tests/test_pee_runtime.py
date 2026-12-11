@@ -56,7 +56,7 @@ class WorkspaceRuntimeTests(unittest.TestCase):
         self.assertIn("PEE output truncated", result["stdout"])
 
     def test_task_cooperative_timeout_stops_python_loop(self):
-        result = json.loads(run_task("while True:\\n    pass", timeout_seconds=0.02))
+        result = json.loads(run_task("while True:\n    pass", timeout_seconds=0.02))
         self.assertEqual(result["exit_code"], 1)
         self.assertEqual(result["error"]["type"], "TimeoutError")
         self.assertIn("cooperative execution deadline", result["error"]["message"])
