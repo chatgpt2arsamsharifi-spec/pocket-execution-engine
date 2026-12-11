@@ -393,31 +393,43 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
-    fun createsClaimMarkerAndPersistsIdempotencyKey() {
+    fun createsGlobalAndTaskClaimMarkersAndPersistsIdempotencyKey() {
         val ledger = FakeLedger()
+        val putPaths = mutableListOf<String>()
         val transport = FakeTransport { method, path, body ->
-            assertEquals("PUT", method)
-            assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
-            val request = JSONObject(body!!)
-            assertEquals("PEE Link: claim task-00000001", request.getString("message"))
-            assertEquals("main", request.getString("branch"))
-            val envelopeJson = String(
-                java.util.Base64.getDecoder().decode(request.getString("content")),
-                Charsets.UTF_8
-            )
-            val envelope = JSONObject(envelopeJson)
-            assertEquals("device-0000001", envelope.getString("claimed_by"))
-            assertEquals("task-00000001", envelope.getString("task_id"))
-            assertEquals("idem-00000001", envelope.getString("idempotency_key"))
-            assertEquals("1.0", envelope.getString("protocol_version"))
-            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+            if (method == "GET") {
+                GitHubHttpResponse(404, "not found")
+            } else {
+                assertEquals("PUT", method)
+                putPaths.add(path)
+                val request = JSONObject(body!!)
+                assertEquals("main", request.getString("branch"))
+                val envelopeJson = String(
+                    java.util.Base64.getDecoder().decode(request.getString("content")),
+                    Charsets.UTF_8
+                )
+                val envelope = JSONObject(envelopeJson)
+                assertEquals("device-0000001", envelope.getString("claimed_by"))
+                assertEquals("task-00000001", envelope.getString("task_id"))
+                assertEquals("idem-00000001", envelope.getString("idempotency_key"))
+                assertEquals("1.0", envelope.getString("protocol_version"))
+                if (path.endsWith("/bridge/v1/claimed/idempotency/idem-00000001.json")) {
+                    assertEquals("PEE Link: reserve idempotency key idem-00000001", request.getString("message"))
+                } else {
+                    assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
+                    assertEquals("PEE Link: claim task-00000001", request.getString("message"))
+                }
+                GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+            }
         }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
 
         assertEquals(PeeLinkClaimOutcome.CLAIMED, client.claimTask(task(), "device-0000001"))
         assertTrue(ledger.isClaimed("idem-00000001"))
         assertFalse(ledger.isCompleted("idem-00000001"))
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, putPaths.size)
+        assertTrue(putPaths[0].endsWith("/bridge/v1/claimed/idempotency/idem-00000001.json"))
+        assertTrue(putPaths[1].endsWith("/bridge/v1/claimed/task-00000001.json"))
     }
 
     @Test
