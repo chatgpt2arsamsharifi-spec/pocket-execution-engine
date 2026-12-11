@@ -20,64 +20,75 @@ data class PeeLinkDependencyReport(
 object PeeLinkDependencyResolver {
 
     /**
-     * Finds every Task participating in a dependency cycle in the currently
-     * discovered graph. Missing dependency IDs are external prerequisites and
-     * are deliberately not treated as cycles.
+     * Finds strongly connected Task components. Components with more than one
+     * member (or a self-edge) are dependency cycles. Missing dependency IDs are
+     * external prerequisites and are deliberately excluded from this graph.
      *
-     * Iterative depth-first traversal avoids recursion depth failures when a
-     * repository contains a long dependency chain.
+     * Iterative Kosaraju traversal avoids recursion depth failures on long
+     * dependency chains and preserves the exact component for accurate reports.
      */
-    fun findCyclicTaskIds(tasks: List<PeeLinkTask>): Set<String> {
+    fun findCyclicTaskComponents(tasks: List<PeeLinkTask>): Map<String, Set<String>> {
         val byId = tasks.associateBy { it.taskId }
-        val state = HashMap<String, Int>(byId.size) // 0=unseen, 1=active, 2=complete
-        val path = ArrayList<String>()
-        val pathIndex = HashMap<String, Int>()
-        val cyclic = LinkedHashSet<String>()
-
-        data class Frame(
-            val taskId: String,
-            val dependencies: List<String>,
-            var nextDependency: Int = 0
-        )
-
-        val stack = java.util.ArrayDeque<Frame>()
-        fun push(taskId: String) {
-            state[taskId] = 1
-            pathIndex[taskId] = path.size
-            path += taskId
-            val task = byId.getValue(taskId)
-            val dependencies = (0 until task.dependsOn.length())
+        val adjacency = byId.mapValues { (_, task) ->
+            (0 until task.dependsOn.length())
                 .map { task.dependsOn.getString(it) }
                 .filter { it in byId }
                 .distinct()
-            stack.addLast(Frame(taskId, dependencies))
+        }
+        val reverse = byId.keys.associateWith { mutableListOf<String>() }
+        adjacency.forEach { (taskId, dependencies) ->
+            dependencies.forEach { dependencyId -> reverse.getValue(dependencyId) += taskId }
         }
 
+        data class Frame(val taskId: String, var nextDependency: Int = 0)
+        val visited = HashSet<String>(byId.size)
+        val finishOrder = ArrayList<String>(byId.size)
+        val stack = java.util.ArrayDeque<Frame>()
+
+        // First pass: iterative DFS in the original graph, recording finish order.
         byId.keys.sorted().forEach { root ->
-            if ((state[root] ?: 0) != 0) return@forEach
-            push(root)
+            if (!visited.add(root)) return@forEach
+            stack.addLast(Frame(root))
             while (stack.isNotEmpty()) {
                 val frame = stack.peekLast()
-                if (frame.nextDependency >= frame.dependencies.size) {
+                val dependencies = adjacency.getValue(frame.taskId)
+                if (frame.nextDependency < dependencies.size) {
+                    val dependencyId = dependencies[frame.nextDependency++]
+                    if (visited.add(dependencyId)) stack.addLast(Frame(dependencyId))
+                } else {
+                    finishOrder += frame.taskId
                     stack.removeLast()
-                    state[frame.taskId] = 2
-                    pathIndex.remove(frame.taskId)
-                    if (path.isNotEmpty() && path.last() == frame.taskId) path.removeAt(path.lastIndex)
-                    continue
-                }
-
-                val dependencyId = frame.dependencies[frame.nextDependency++]
-                when (state[dependencyId] ?: 0) {
-                    0 -> push(dependencyId)
-                    1 -> {
-                        val cycleStart = pathIndex[dependencyId] ?: continue
-                        for (index in cycleStart until path.size) cyclic += path[index]
-                    }
                 }
             }
         }
-        return cyclic
+
+        // Second pass: walk the reversed graph in descending finish order.
+        visited.clear()
+        val cyclicComponents = LinkedHashMap<String, Set<String>>()
+        val componentStack = java.util.ArrayDeque<String>()
+        for (root in finishOrder.asReversed()) {
+            if (!visited.add(root)) continue
+            val component = LinkedHashSet<String>()
+            componentStack.addLast(root)
+            while (componentStack.isNotEmpty()) {
+                val current = componentStack.removeLast()
+                component += current
+                for (dependent in reverse.getValue(current)) {
+                    if (visited.add(dependent)) componentStack.addLast(dependent)
+                }
+            }
+            val isCycle = component.size > 1 ||
+                adjacency.getValue(root).any { it == root }
+            if (isCycle) {
+                val immutableComponent = component.toSet()
+                component.forEach { taskId -> cyclicComponents[taskId] = immutableComponent }
+            }
+        }
+        return cyclicComponents
     }
+
+    fun findCyclicTaskIds(tasks: List<PeeLinkTask>): Set<String> =
+        findCyclicTaskComponents(tasks).keys
 
     fun blockedByCycle(
         report: PeeLinkDependencyReport,
