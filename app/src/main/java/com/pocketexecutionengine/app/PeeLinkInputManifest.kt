@@ -49,6 +49,9 @@ object PeeLinkInputManifest {
             }
             val path = item.optString("path")
             WorkspaceSnapshot.validateRelativePath(path)
+            require(path.count { it == '/' } <= WorkspaceSnapshot.MAX_DIRECTORY_DEPTH) {
+                "Input path exceeds the workspace directory depth limit"
+            }
             require(seenPaths.add(path.lowercase(Locale.ROOT))) {
                 "Input manifest contains duplicate or case-colliding paths"
             }
@@ -130,6 +133,9 @@ object PeeLinkInputMaterializer {
         for (entry in files) {
             checkBoundary()
             WorkspaceSnapshot.validateRelativePath(entry.path)
+            require(entry.path.count { it == '/' } <= WorkspaceSnapshot.MAX_DIRECTORY_DEPTH) {
+                "Input path exceeds the workspace directory depth limit"
+            }
             require(uniquePaths.add(entry.path.lowercase(Locale.ROOT))) {
                 "Input manifest contains duplicate paths"
             }
