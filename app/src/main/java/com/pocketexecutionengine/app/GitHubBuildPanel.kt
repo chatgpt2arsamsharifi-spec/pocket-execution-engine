@@ -14,6 +14,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import java.io.FileOutputStream
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +72,10 @@ fun GitHubBuildPanel(
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
+    var resultTaskId by remember { mutableStateOf("") }
+    var fetchedResult by remember { mutableStateOf<PeeLinkResult?>(null) }
+    var fetchingResult by remember { mutableStateOf(false) }
+    var artifactDownloadStatus by remember { mutableStateOf("") }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
     LaunchedEffect(context) {
@@ -387,6 +394,133 @@ fun GitHubBuildPanel(
                     } else {
                         Text("No queue activity recorded on this device yet.", style = MaterialTheme.typography.bodySmall)
                     }
+                    Text("Retrieve a Task Result", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(
+                        value = resultTaskId,
+                        onValueChange = { resultTaskId = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("PEE Link Task ID") },
+                        placeholder = { Text("task-00000001") }
+                    )
+                    Button(
+                        onClick = {
+                            val repository = selectedRepository
+                            val branch = selectedBranch
+                            if (repository != null && branch != null) {
+                                fetchingResult = true
+                                fetchedResult = null
+                                artifactDownloadStatus = ""
+                                scope.launch {
+                                    try {
+                                        val provider = GitHubAccessTokenProvider(
+                                            clientIdProvider = { clientId },
+                                            credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                        )
+                                        val loaded = withContext(Dispatchers.IO) {
+                                            PeeLinkResultReader(
+                                                repository.fullName, branch.name, { provider() }
+                                            ).readResult(resultTaskId.trim())
+                                        }
+                                        fetchedResult = loaded
+                                        buildStatus = if (loaded == null) {
+                                            "No Result has been published for Task $resultTaskId yet."
+                                        } else {
+                                            "Task ${loaded.taskId}: ${loaded.status.wireValue}"
+                                        }
+                                        onStatus(buildStatus)
+                                    } catch (error: Exception) {
+                                        buildStatus = "Result retrieval failed: ${error.message ?: error::class.java.simpleName}"
+                                        onStatus(buildStatus)
+                                    } finally {
+                                        fetchingResult = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = connected && !fetchingResult && !loading && clientId.isNotBlank() &&
+                            selectedRepository != null && selectedBranch != null &&
+                            resultTaskId.trim().matches(Regex("[A-Za-z0-9._:-]{8,128}"))
+                    ) { Text(if (fetchingResult) "Retrieving Result…" else "Fetch Task Result") }
+
+                    fetchedResult?.let { handoff ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Result: ${handoff.status.wireValue.uppercase()}", style = MaterialTheme.typography.titleSmall)
+                                Text("Task: ${handoff.taskId}", style = MaterialTheme.typography.bodySmall)
+                                Text("Exit code: ${handoff.exitCode?.toString() ?: "not available"} · Duration: ${handoff.executionDurationMs?.let { "${it} ms" } ?: "not available"}", style = MaterialTheme.typography.bodySmall)
+                                Text("Changed files: ${handoff.changedFiles.length()} · Errors: ${handoff.errors.length()} · Artifacts: ${handoff.artifactManifest.length()}", style = MaterialTheme.typography.bodySmall)
+                                if (handoff.structuredLogs.length() > 0) {
+                                    Text("Structured logs", style = MaterialTheme.typography.labelMedium)
+                                    (0 until minOf(handoff.structuredLogs.length(), 8)).forEach { index ->
+                                        Text(handoff.structuredLogs.optJSONObject(index)?.toString() ?: handoff.structuredLogs.opt(index).toString(), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (handoff.errors.length() > 0) {
+                                    Text("Errors", style = MaterialTheme.typography.labelMedium)
+                                    (0 until minOf(handoff.errors.length(), 8)).forEach { index ->
+                                        Text(handoff.errors.optJSONObject(index)?.toString() ?: handoff.errors.opt(index).toString(), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (handoff.artifactManifest.length() > 0) {
+                                    Text("Verified output artifacts", style = MaterialTheme.typography.labelMedium)
+                                    (0 until handoff.artifactManifest.length()).forEach { index ->
+                                        val entry = handoff.artifactManifest.optJSONObject(index)
+                                        if (entry != null) {
+                                            Text("${entry.optString("path")} · ${entry.optLong("size_bytes")} bytes", style = MaterialTheme.typography.bodySmall)
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val repository = selectedRepository
+                                                    val branch = selectedBranch
+                                                    if (repository != null && branch != null) {
+                                                        scope.launch {
+                                                            try {
+                                                                val provider = GitHubAccessTokenProvider(
+                                                                    clientIdProvider = { clientId },
+                                                                    credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                                                )
+                                                                val bytes = withContext(Dispatchers.IO) {
+                                                                    PeeLinkResultReader(
+                                                                        repository.fullName, branch.name, { provider() }
+                                                                    ).downloadArtifact(handoff.taskId, JSONObject(entry.toString()))
+                                                                }
+                                                                val workspace = File(App.instance.filesDir, "pee-workspace")
+                                                                val relative = "bridge-downloads/${handoff.taskId}/${entry.getString("path")}"
+                                                                val target = File(workspace, relative).canonicalFile
+                                                                val root = workspace.canonicalFile
+                                                                check(target.path.startsWith(root.path + File.separator)) {
+                                                                    "Artifact destination escapes the PEE workspace"
+                                                                }
+                                                                withContext(Dispatchers.IO) {
+                                                                    check(target.parentFile?.let { it.exists() || it.mkdirs() } == true) {
+                                                                        "Could not create artifact download directory"
+                                                                    }
+                                                                    FileOutputStream(target).use { it.write(bytes) }
+                                                                }
+                                                                artifactDownloadStatus = "Verified and saved: ${target.relativeTo(root).path}"
+                                                                onStatus(artifactDownloadStatus)
+                                                            } catch (error: Exception) {
+                                                                artifactDownloadStatus = "Artifact download failed: ${error.message ?: error::class.java.simpleName}"
+                                                                onStatus(artifactDownloadStatus)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                enabled = connected && !fetchingResult && clientId.isNotBlank()
+                                            ) { Text("Verify and save artifact") }
+                                        }
+                                    }
+                                }
+                                if (artifactDownloadStatus.isNotBlank()) {
+                                    Text(artifactDownloadStatus, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
