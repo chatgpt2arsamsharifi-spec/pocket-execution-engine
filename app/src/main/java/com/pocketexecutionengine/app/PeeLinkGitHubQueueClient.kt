@@ -83,7 +83,7 @@ class PeeLinkGitHubQueueClient(
         val tasks = mutableListOf<PeeLinkTask>()
         for (name in listInboxFileNamesFromGitTree()) {
             val taskId = name.removeSuffix(".json")
-            // Transport errors still abort this poll and enter WorkManager retry.
+            // Transport errors abort this poll; long rate-limit hints are scheduled by the worker, while other failures use WorkManager retry.
             // A malformed/expired individual Task must not starve healthy siblings.
             val file = readFile("bridge/v1/inbox/$name") ?: continue
             try {

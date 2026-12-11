@@ -131,6 +131,48 @@ object PeeLinkQueueScheduler {
     }
 
     /**
+     * Repairs a crash after the pending marker was saved but before WorkManager
+     * persisted its unique request. Active requests are retained; missing or
+     * finished requests release the stale marker for a later poll.
+     */
+    fun reconcileContinuation(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("continuation_pending", false)) return
+        val workName = prefs.getString("continuation_name", null)
+        if (workName.isNullOrBlank()) {
+            synchronized(this) {
+                check(prefs.edit().remove("continuation_pending").commit()) {
+                    "Could not repair PEE Link continuation state"
+                }
+            }
+            return
+        }
+        val workInfos = try {
+            WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWork(workName)
+                .get(5, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            // An unavailable query is not proof that the work is missing.
+            return
+        }
+        if (PeeLinkContinuationRecovery.shouldClear(
+                pending = true,
+                storedWorkName = workName,
+                queriedWorkName = workName,
+                hasActiveWork = workInfos.any { !it.state.isFinished }
+            )
+        ) {
+            synchronized(this) {
+                if (prefs.getString("continuation_name", null) == workName) {
+                    check(prefs.edit().remove("continuation_name").remove("continuation_pending").commit()) {
+                        "Could not clear stale PEE Link continuation state"
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Keeps only the earliest future wake-up across scheduled Tasks and retries.
      * Distinct timestamp-based work names let a running wake worker schedule its
      * successor without replacing or cancelling itself.
@@ -208,6 +250,7 @@ class PeeLinkQueueWorker(
         withContext(Dispatchers.IO) {
         PeeLinkQueueScheduler.consumeScheduledWake(applicationContext, inputData)
         PeeLinkQueueScheduler.consumeContinuation(applicationContext, inputData)
+        PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
@@ -598,9 +641,12 @@ class PeeLinkQueueWorker(
                     task,
                     queue,
                     executionResult,
-                    prefs.getBoolean("allow_artifact_uploads", false)
+                    prefs.getBoolean("allow_artifact_uploads", false),
+                    onProgress = { progress ->
+                        // Persist each successful artifact before attempting the next transfer.
+                        ledger.cacheResult(task.idempotencyKey, progress)
+                    }
                 ).also {
-                    // Preserve artifact progress so a network retry never reruns Python.
                     ledger.cacheResult(task.idempotencyKey, it)
                 }
                 queue.publishResult(result, task.idempotencyKey)
@@ -847,30 +893,35 @@ class PeeLinkQueueWorker(
         task: PeeLinkTask,
         queue: PeeLinkGitHubQueueClient,
         executionResult: PeeLinkResult,
-        deviceArtifactUploadsEnabled: Boolean
+        deviceArtifactUploadsEnabled: Boolean,
+        onProgress: (PeeLinkResult) -> Unit = {}
     ): PeeLinkResult {
         if (!deviceArtifactUploadsEnabled ||
             !task.permissionManifest.optBoolean("allow_artifact_upload", false)
         ) return executionResult
 
         val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
-        val errors = JSONArray(executionResult.errors.toString())
-        val manifest = JSONArray(executionResult.artifactManifest.toString())
+        val progress = PeeLinkArtifactUploadProgress(executionResult, onProgress)
         if (allowlist.length() > MAX_ARTIFACT_PATHS) {
-            errors.put(JSONObject().put("type", "artifact_policy_error")
-                .put("message", "Task requested more than $MAX_ARTIFACT_PATHS output paths"))
-            return executionResult.copy(errors = errors)
+            progress.recordError(
+                JSONObject().put("type", "artifact_policy_error")
+                    .put("message", "Task requested more than $MAX_ARTIFACT_PATHS output paths")
+            )
+            return progress.result()
         }
 
         val changedEntries = (0 until executionResult.changedFiles.length()).mapNotNull { index ->
             executionResult.changedFiles.optJSONObject(index)
         }.filter { it.optString("change") == "added" || it.optString("change") == "modified" }
             .associateBy { it.optString("path") }
-        val alreadyPublished = (0 until manifest.length()).mapNotNull { index ->
-            manifest.optJSONObject(index)
-        }.associate { it.optString("path") to it.optString("sha256") }
+        val alreadyPublished = progress.result().artifactManifest.let { currentManifest ->
+            (0 until currentManifest.length()).mapNotNull { index ->
+                currentManifest.optJSONObject(index)
+            }.associate { it.optString("path") to it.optString("sha256") }
+        }
 
-        var uploadedBytes = 0
+        // Include artifacts uploaded by earlier attempts in the Task-wide byte budget.
+        var uploadedBytes = progress.uploadedBytes()
         val workspace = File(App.instance.filesDir, "pee-workspace")
         for (path in (0 until allowlist.length()).map { allowlist.optString(it) }.distinct()) {
             val changed = changedEntries[path] ?: continue
@@ -890,10 +941,11 @@ class PeeLinkQueueWorker(
                 require(uploadedBytes + bytes.size <= MAX_ARTIFACT_TOTAL_BYTES) {
                     "Task artifact output exceeds the 2 MiB total upload limit"
                 }
-                manifest.put(queue.uploadArtifact(task.taskId, path, bytes))
+                val uploaded = queue.uploadArtifact(task.taskId, path, bytes)
+                progress.recordArtifact(uploaded)
                 uploadedBytes += bytes.size
             } catch (error: IllegalArgumentException) {
-                errors.put(
+                progress.recordError(
                     JSONObject()
                         .put("type", "artifact_policy_error")
                         .put("path", path.take(240))
@@ -901,7 +953,7 @@ class PeeLinkQueueWorker(
                 )
             }
         }
-        return executionResult.copy(artifactManifest = manifest, errors = errors)
+        return progress.result()
     }
 
     companion object {
