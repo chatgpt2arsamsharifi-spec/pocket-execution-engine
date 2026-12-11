@@ -20,10 +20,15 @@ internal class PeeLinkArtifactUploadProgress(
     )
 
     fun recordArtifact(entry: JSONObject) {
-        current = current.copy(
-            artifactManifest = JSONArray(current.artifactManifest.toString())
-                .put(JSONObject(entry.toString()))
-        )
+        val path = entry.optString("path")
+        require(path.isNotBlank()) { "Artifact manifest entry must include a path" }
+        val manifest = JSONArray()
+        for (index in 0 until current.artifactManifest.length()) {
+            val existing = current.artifactManifest.optJSONObject(index) ?: continue
+            if (existing.optString("path") != path) manifest.put(JSONObject(existing.toString()))
+        }
+        manifest.put(JSONObject(entry.toString()))
+        current = current.copy(artifactManifest = manifest)
         persist(result())
     }
 
