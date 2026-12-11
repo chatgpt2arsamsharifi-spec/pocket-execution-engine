@@ -238,6 +238,27 @@ class PeeLinkWorkspaceOperationExecutorTest {
         assertFalse(File(root, "must-not-exist.txt").exists())
     }
 
+    @Test fun deadlineIsRecheckedAfterCancellationProbeBeforeSideEffects() {
+        val root = temporary.newFolder("workspace")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(
+                step("write_file", "must-not-exist.txt", JSONObject()
+                    .put("content", "blocked").put("overwrite", false))
+            ),
+            permissions(read = false, write = true),
+            cancellationRequested = {
+                Thread.sleep(250)
+                false
+            },
+            timeBudgetMillis = 100L
+        )
+
+        assertTrue(result.timedOut)
+        assertFalse(result.cancelled)
+        assertFalse(File(root, "must-not-exist.txt").exists())
+    }
+
     @Test fun checksCancellationBetweenOperations() {
         val root = temporary.newFolder("workspace")
         File(root, "a.txt").writeText("a")
