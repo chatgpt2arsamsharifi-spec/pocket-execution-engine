@@ -224,9 +224,11 @@ A Task in `needs_approval` is never replayed merely because it remains in the in
 }
 ```
 
-Before clearing the cached ambiguous Result or starting Python, the worker replaces this marker with `action: approval_consumed` using the current Git blob SHA. A stale, already-consumed, malformed, or conflicting approval cannot authorize execution. A consumed marker can be replaced only by a fresh user approval, so a later crash requires another explicit decision. If the approval is consumed but the app stops before execution safely starts, the owner may need to approve again; this conservative failure mode prefers a lost attempt over an unapproved replay. The approval is a GitHub-authorized write action on the selected repository branch, not cryptographic proof of a named human identity.
+Before clearing the cached ambiguous Result or starting Python, the worker replaces this marker with `action: approval_consumed` using the current Git blob SHA. A stale, already-consumed, malformed, or conflicting approval cannot authorize execution. The worker then persists a Task-scoped local pending-approval journal before clearing the ambiguous Result. If the app stops after that local journal is durable but before the execution-start journal, the already-authorized attempt can resume. Once the execution-start journal is durable, the pending approval is cleared. If execution then stops before its Result is cached, the normal crash journal creates a new `needs_approval` state and requires a fresh approval. A narrow failure between remote approval consumption and local journal persistence may also require fresh approval. This conservative design prefers a lost attempt over an unapproved replay. The approval is a GitHub-authorized write action on the selected queue repository branch, not cryptographic proof of a named human identity.
 
 The approval does not roll back prior side effects or guarantee that rerunning is safe. Review changed workspace files and external systems first. The same Task is still subject to the normal execution security policy, permission grants, deadlines, and retry rules.
+
+The wire format is defined in `protocol/peelink/v1/control.schema.json`, including the cancellation, pending-approval, and consumed-approval variants.
 
 
 ## Execution security policy
