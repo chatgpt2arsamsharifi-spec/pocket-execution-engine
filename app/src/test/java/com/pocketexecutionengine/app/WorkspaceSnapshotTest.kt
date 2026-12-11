@@ -67,7 +67,7 @@ class WorkspaceSnapshotTest {
         val root = temporary.newFolder("workspace")
         java.io.File(root, "report.txt").writeBytes(byteArrayOf(0, 1, 2, 255.toByte()))
         assertArrayEquals(
-            byteArrayOf(0, 1, 2, 255),
+            byteArrayOf(0, 1, 2, 255.toByte()),
             WorkspaceSnapshot.readForUpload(root, "report.txt", 8)
         )
         try {
