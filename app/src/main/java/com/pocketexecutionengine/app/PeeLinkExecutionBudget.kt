@@ -10,18 +10,18 @@ internal class PeeLinkExecutionBudget(
     maxDurationMillis: Long,
     private val nowNanos: () -> Long = System::nanoTime
 ) {
-    private val deadlineNanos: Long
+    private val startedAtNanos: Long = nowNanos()
+    private val durationNanos: Long
 
     init {
         require(maxDurationMillis > 0) { "Execution budget must be positive" }
-        val now = nowNanos()
-        val durationNanos = TimeUnit.MILLISECONDS.toNanos(maxDurationMillis)
-        require(Long.MAX_VALUE - now >= durationNanos) { "Execution budget deadline overflow" }
-        deadlineNanos = now + durationNanos
+        durationNanos = TimeUnit.MILLISECONDS.toNanos(maxDurationMillis)
     }
 
-    fun isExpired(): Boolean = nowNanos() >= deadlineNanos
+    private fun elapsedNanos(): Long = (nowNanos() - startedAtNanos).coerceAtLeast(0L)
+
+    fun isExpired(): Boolean = elapsedNanos() >= durationNanos
 
     fun remainingMillis(): Long =
-        TimeUnit.NANOSECONDS.toMillis((deadlineNanos - nowNanos()).coerceAtLeast(0L))
+        TimeUnit.NANOSECONDS.toMillis((durationNanos - elapsedNanos()).coerceAtLeast(0L))
 }

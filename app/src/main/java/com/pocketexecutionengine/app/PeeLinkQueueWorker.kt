@@ -341,7 +341,6 @@ class PeeLinkQueueWorker(
         val workspace = File(App.instance.filesDir, "pee-workspace")
         var exitCode = 0
         var cancelled = false
-        var taskTimedOut = false
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
@@ -355,7 +354,6 @@ class PeeLinkQueueWorker(
 
         for (index in 0 until task.executionSteps.length()) {
             if (executionBudget.isExpired()) {
-                taskTimedOut = true
                 exitCode = TASK_TIMEOUT_EXIT_CODE
                 errors.put(
                     JSONObject().put("type", "task_timeout")
