@@ -64,10 +64,32 @@
       }
     },
     "output_requirements": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "include_paths": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+          }
+        }
+      }
     },
     "permission_manifest": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "allow_python_execution": {
+          "type": "boolean"
+        },
+        "allow_artifact_upload": {
+          "type": "boolean",
+          "default": false
+        }
+      }
     },
     "retry_policy": {
       "type": "object"
