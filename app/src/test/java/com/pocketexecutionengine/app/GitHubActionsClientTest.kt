@@ -146,6 +146,56 @@ class GitHubActionsClientTest {
     }
 
     @Test
+    fun paginatesWorkflowJobsBeyondFirstHundred() {
+        val firstPage = (1..100).joinToString(prefix = "[", postfix = "]") { index ->
+            """{"id":$index,"name":"job$index","status":"completed","conclusion":"success","steps":[]}"""
+        }
+        val paths = mutableListOf<String>()
+        val responses = ArrayDeque(listOf(
+            GitHubHttpResponse(200, """{"total_count":101,"jobs":$firstPage}"""),
+            GitHubHttpResponse(200, """{"total_count":101,"jobs":[{"id":101,"name":"job101","status":"completed","conclusion":"success","steps":[]}]}""")
+        ))
+        val transport = object : GitHubHttpTransport {
+            override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+                paths += path
+                return responses.removeFirst()
+            }
+        }
+
+        val jobs = GitHubActionsClient({ "token" }, transport).getRunJobs("owner/project", 7)
+
+        assertEquals(101, jobs.size)
+        assertEquals(101L, jobs.last().id)
+        assertTrue(paths[0].endsWith("jobs?per_page=100&page=1"))
+        assertTrue(paths[1].endsWith("jobs?per_page=100&page=2"))
+    }
+
+    @Test
+    fun paginatesWorkflowArtifactsBeyondFirstHundred() {
+        val firstPage = (1..100).joinToString(prefix = "[", postfix = "]") { index ->
+            """{"id":$index,"name":"artifact$index","size_in_bytes":10,"expired":false,"archive_download_url":"https://example.test/$index"}"""
+        }
+        val paths = mutableListOf<String>()
+        val responses = ArrayDeque(listOf(
+            GitHubHttpResponse(200, """{"total_count":101,"artifacts":$firstPage}"""),
+            GitHubHttpResponse(200, """{"total_count":101,"artifacts":[{"id":101,"name":"artifact101","size_in_bytes":11,"expired":false,"archive_download_url":"https://example.test/101"}]}""")
+        ))
+        val transport = object : GitHubHttpTransport {
+            override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+                paths += path
+                return responses.removeFirst()
+            }
+        }
+
+        val artifacts = GitHubActionsClient({ "token" }, transport).getRunArtifacts("owner/project", 7)
+
+        assertEquals(101, artifacts.size)
+        assertEquals(101L, artifacts.last().id)
+        assertTrue(paths[0].endsWith("artifacts?per_page=100&page=1"))
+        assertTrue(paths[1].endsWith("artifacts?per_page=100&page=2"))
+    }
+
+    @Test
     fun rejectsInvalidRepositoryBeforeNetworkCall() {
         val transport = FakeTransport(GitHubHttpResponse(204, ""))
         try {
