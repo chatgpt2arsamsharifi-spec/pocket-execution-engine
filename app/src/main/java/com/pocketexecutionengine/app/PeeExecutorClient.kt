@@ -12,6 +12,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,6 +26,7 @@ import kotlin.coroutines.resumeWithException
 
 /** Messenger client for the secondary-process Chaquopy executor. */
 object PeeExecutorClient {
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun openSession(context: Context): PeeExecutorSession {
         val appContext = context.applicationContext
         return suspendCancellableCoroutine { continuation ->
@@ -52,24 +54,29 @@ object PeeExecutorClient {
                         return
                     }
                     if (binder == null) {
-                        continuation.resumeWithException(
+                        continuation.tryResumeWithException(
                             IllegalStateException("Python executor service returned no binder")
-                        )
+                        )?.let(continuation::completeResume)
                         unbindIfReady()
                         return
                     }
                     val session = PeeExecutorSession({ unbindIfReady() }, Messenger(binder))
                     sessionRef.set(session)
-                    continuation.resume(session)
+                    val token = continuation.tryResume(session)
+                    if (token != null) {
+                        continuation.completeResume(token)
+                    } else {
+                        // Cancellation may win after the initial isActive check.
+                        // Close the just-created session so its service binding is not leaked.
+                        session.close()
+                    }
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     sessionRef.get()?.onDisconnected()
-                    if (continuation.isActive) {
-                        continuation.resumeWithException(
-                            IllegalStateException("Python executor process disconnected during bind")
-                        )
-                    }
+                    continuation.tryResumeWithException(
+                        IllegalStateException("Python executor process disconnected during bind")
+                    )?.let(continuation::completeResume)
                     unbindIfReady()
                 }
             }
@@ -84,15 +91,15 @@ object PeeExecutorClient {
                 bindAccepted.set(accepted)
                 bindReturned.set(true)
                 if (unbindRequested.get()) unbindIfReady()
-                if (!accepted && continuation.isActive) {
-                    continuation.resumeWithException(
+                if (!accepted) {
+                    continuation.tryResumeWithException(
                         IllegalStateException("Could not bind to Python executor service")
-                    )
+                    )?.let(continuation::completeResume)
                 }
             } catch (error: Exception) {
                 bindReturned.set(true)
                 bindAccepted.set(false)
-                if (continuation.isActive) continuation.resumeWithException(error)
+                continuation.tryResumeWithException(error)?.let(continuation::completeResume)
             }
         }
     }
