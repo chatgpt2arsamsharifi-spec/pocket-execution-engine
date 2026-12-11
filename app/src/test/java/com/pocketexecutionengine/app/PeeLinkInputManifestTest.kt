@@ -111,6 +111,44 @@ class PeeLinkInputManifestTest {
         assertEquals(bytes.size, result.getJSONObject(0).getInt("size_bytes"))
     }
 
+    @Test fun acceptsAlreadyMaterializedIdenticalInputWithoutOverwritingIt() {
+        val root = temporary.newFolder("workspace")
+        val bytes = "same-input".toByteArray()
+        val target = File(root, "data/input.txt")
+        target.parentFile?.mkdirs()
+        target.writeBytes(bytes)
+        val manifest = listOf(PeeLinkInputFile("data/input.txt", bytes.size, digest(bytes)))
+
+        val result = PeeLinkInputMaterializer.materialize(
+            root,
+            "task-00000001",
+            manifest,
+            download = { _, _ -> bytes }
+        )
+
+        assertEquals("same-input", target.readText())
+        assertEquals(1, result.length())
+    }
+
+    @Test fun wrapsGitHubTransportFailuresForSafeWorkerRetry() {
+        val root = temporary.newFolder("workspace")
+        val bytes = "input".toByteArray()
+        val manifest = listOf(PeeLinkInputFile("input.txt", bytes.size, digest(bytes)))
+        val networkError = java.io.IOException("offline")
+        try {
+            PeeLinkInputMaterializer.materialize(
+                root,
+                "task-00000001",
+                manifest,
+                download = { _, _ -> throw networkError }
+            )
+            fail("Expected transport failure")
+        } catch (expected: PeeLinkInputTransportException) {
+            assertSame(networkError, expected.original)
+        }
+        assertFalse(File(root, "input.txt").exists())
+    }
+
     @Test fun rejectsDigestMismatchWithoutCreatingWorkspaceFiles() {
         val root = temporary.newFolder("workspace")
         val bytes = "tampered".toByteArray()
