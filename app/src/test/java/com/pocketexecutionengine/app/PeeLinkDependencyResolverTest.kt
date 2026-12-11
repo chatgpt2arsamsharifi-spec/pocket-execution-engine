@@ -93,6 +93,34 @@ class PeeLinkDependencyResolverTest {
     }
 
     @Test
+    fun cycleDetectionHandlesLongAcyclicChainsWithoutRecursiveStackGrowth() {
+        val tasks = (0 until 2_000).map { index ->
+            val id = "task-long-%04d".format(index)
+            val dependency = if (index == 1_999) emptyList() else {
+                listOf("task-long-%04d".format(index + 1))
+            }
+            PeeLinkTask(
+                protocolVersion = "1.0",
+                taskId = id,
+                idempotencyKey = "idem-long-%04d".format(index),
+                createdAt = now.minusSeconds(1),
+                expiresAt = now.plusSeconds(3600),
+                operationType = "run_python",
+                projectReference = JSONObject().put("workspace", "default"),
+                inputManifest = JSONObject(),
+                executionSteps = JSONArray(),
+                requestedTests = JSONArray(),
+                outputRequirements = JSONObject(),
+                permissionManifest = JSONObject(),
+                retryPolicy = JSONObject(),
+                dependsOn = JSONArray().apply { dependency.forEach(::put) }
+            )
+        }
+
+        assertEquals(emptySet<String>(), PeeLinkDependencyResolver.findCycles(tasks))
+    }
+
+    @Test
     fun taskWithoutDependenciesIsReady() {
         val report = PeeLinkDependencyResolver.resolve(task()) { null }
         assertEquals(PeeLinkDependencyState.READY, report.state)
