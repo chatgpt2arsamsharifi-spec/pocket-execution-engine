@@ -1,0 +1,79 @@
+package com.pocketexecutionengine.app
+
+import java.time.Instant
+import java.time.format.DateTimeParseException
+import java.util.Locale
+
+data class GitHubRetryDecision(
+    val shouldRetry: Boolean,
+    val delayMillis: Long
+)
+
+/**
+ * Conservative retry policy for idempotent GitHub reads only.
+ *
+ * Writes (including workflow_dispatch POSTs and Contents API PUTs) are never
+ * automatically replayed because their outcome may be ambiguous after a
+ * connection failure. Long server-requested rate-limit waits are returned to
+ * the caller so WorkManager can retry later instead of sleeping in a worker.
+ */
+object GitHubTransportRetryPolicy {
+    const val MAX_ATTEMPTS = 3
+    const val MAX_AUTOMATIC_WAIT_MILLIS = 5_000L
+    private const val BASE_DELAY_MILLIS = 500L
+    private const val MAX_BACKOFF_MILLIS = 2_000L
+
+    private val transientStatuses = setOf(408, 425, 429, 500, 502, 503, 504)
+
+    fun decide(
+        method: String,
+        statusCode: Int?,
+        headers: Map<String, String>,
+        responseBody: String,
+        attempt: Int,
+        ioFailure: Boolean = false,
+        nowEpochSeconds: Long = Instant.now().epochSecond
+    ): GitHubRetryDecision {
+        if (!method.equals("GET", ignoreCase = true) || attempt !in 1 until MAX_ATTEMPTS) {
+            return GitHubRetryDecision(false, 0)
+        }
+
+        if (ioFailure) return backoff(attempt)
+
+        val normalized = headers.mapKeys { it.key.lowercase(Locale.ROOT) }
+        val rateLimited403 = statusCode == 403 && (
+            normalized["x-ratelimit-remaining"] == "0" ||
+                responseBody.contains("rate limit", ignoreCase = true)
+            )
+        if (statusCode !in transientStatuses && !rateLimited403) {
+            return GitHubRetryDecision(false, 0)
+        }
+
+        val retryAfterSeconds = normalized["retry-after"]?.trim()?.toLongOrNull()
+        val resetEpoch = normalized["x-ratelimit-reset"]?.trim()?.toLongOrNull()
+        val serverDelay = when {
+            retryAfterSeconds != null && retryAfterSeconds >= 0 ->
+                retryAfterSeconds * 1_000L
+            rateLimited403 && resetEpoch != null ->
+                ((resetEpoch - nowEpochSeconds).coerceAtLeast(0)) * 1_000L
+            else -> null
+        }
+        if (serverDelay != null) {
+            return if (serverDelay <= MAX_AUTOMATIC_WAIT_MILLIS) {
+                GitHubRetryDecision(true, serverDelay.coerceAtLeast(250L))
+            } else {
+                GitHubRetryDecision(false, 0)
+            }
+        }
+
+        return backoff(attempt)
+    }
+
+    private fun backoff(attempt: Int): GitHubRetryDecision {
+        val multiplier = 1L shl (attempt - 1).coerceAtLeast(0)
+        return GitHubRetryDecision(
+            shouldRetry = true,
+            delayMillis = (BASE_DELAY_MILLIS * multiplier).coerceAtMost(MAX_BACKOFF_MILLIS)
+        )
+    }
+}
