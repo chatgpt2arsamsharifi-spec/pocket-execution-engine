@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,16 @@ fun GitHubBuildPanel(
     var bridgeEnabled by remember {
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
+    var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
+
+    LaunchedEffect(context) {
+        val activityStore = PeeLinkQueueActivityStore(context)
+        while (true) {
+            queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
+            delay(3000)
+        }
+    }
 
     fun client(): GitHubActionsClient {
         val provider = GitHubAccessTokenProvider(
@@ -325,6 +335,39 @@ fun GitHubBuildPanel(
                         else "Automatic polling is off.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (queueActivity.isNotEmpty()) {
+                        Text("Recent queue activity", style = MaterialTheme.typography.labelLarge)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(queueActivity, key = { it.taskId }) { item ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(item.status.uppercase(), style = MaterialTheme.typography.labelMedium)
+                                            Text(
+                                                item.updatedAt.toString().replace("T", " ").take(19),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                        Text("Task: ${item.taskId}", style = MaterialTheme.typography.bodySmall)
+                                        if (item.detail.isNotBlank()) {
+                                            Text(item.detail, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("No queue activity recorded on this device yet.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
