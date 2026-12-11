@@ -95,4 +95,16 @@ The Android app now includes a WorkManager-backed queue consumer:
 
 **Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
 
-The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, artifact uploads, ETag polling, pagination beyond GitHub's contents response, or physical-device validation. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, pagination beyond GitHub's contents response, or physical-device validation. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+
+### Workspace change reports and bounded artifact uploads
+
+After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files and 25 MiB total and excludes common build/cache folders and credential-like filenames. These filename filters are not a secret scanner.
+
+Artifact transfer is separately opt-in at two levels:
+- The device owner must enable **Allow task artifact uploads** in the PEE queue panel. It is off by default.
+- The Task must set `permission_manifest.allow_artifact_upload: true` and provide exact workspace-relative file names in `output_requirements.include_paths`.
+
+Only changed or newly created files matching those exact paths are considered. Deleted files are reported but never uploaded. Paths are validated against traversal, absolute paths, symlinks, excluded build folders, and common credential-like names. Each file is limited to 512 KiB, total transfer per Task to 2 MiB, and no more than 20 paths can be requested by the schema. Binary files are uploaded byte-for-byte to `bridge/v1/artifacts/{task_id}/{relative_path}`; the Result's `artifact_manifest` records path, size, SHA-256, repository path, and commit SHA. Failed artifact transfers are reported in `errors` without silently changing the Task's Python exit code. This is an allowlist and filename filter, not a content-based secret detector: Task authors must be trusted and output paths must be reviewed.
+
+The artifact pipeline currently publishes files to GitHub Contents paths rather than creating GitHub Actions run artifacts. GitHub remains a transport/storage surface; the code execution remains local on Android.
