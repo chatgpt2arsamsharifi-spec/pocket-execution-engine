@@ -23,6 +23,9 @@ interface PeeLinkTaskLedger {
     fun clearCachedResult(idempotencyKey: String) {}
     fun executionAttempts(idempotencyKey: String): Int = 0
     fun recordExecutionAttempt(idempotencyKey: String) {}
+    fun retryAt(idempotencyKey: String): Instant? = null
+    fun setRetryAt(idempotencyKey: String, instant: Instant) {}
+    fun clearRetryAt(idempotencyKey: String) {}
 }
 
 /**
