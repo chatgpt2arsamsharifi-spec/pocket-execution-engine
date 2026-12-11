@@ -55,6 +55,8 @@ fun GitHubBuildPanel(
     var showBranches by remember { mutableStateOf(false) }
     var showSyncWarning by remember { mutableStateOf(false) }
     var showEmergencyStopConfirmation by remember { mutableStateOf(false) }
+    var showRerunApprovalConfirmation by remember { mutableStateOf(false) }
+    var approvingRerun by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var inspectingKotlin by remember { mutableStateOf(false) }
     var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
@@ -145,6 +147,73 @@ fun GitHubBuildPanel(
             },
             dismissButton = {
                 TextButton(onClick = { showSyncWarning = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRerunApprovalConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!approvingRerun) showRerunApprovalConfirmation = false },
+            title = { Text("Approve one rerun?") },
+            text = {
+                Text(
+                    "Only approve after reviewing the workspace and any side effects from the interrupted attempt. " +
+                        "This creates a one-time GitHub approval that PEE consumes before executing again. " +
+                        "If the app stops after consuming the approval but before safely starting, a new approval will be required."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !approvingRerun,
+                    onClick = {
+                        val taskId = fetchedResult?.taskId
+                        val repository = selectedRepository
+                        val branch = selectedBranch
+                        if (taskId != null && repository != null && branch != null) {
+                            approvingRerun = true
+                            scope.launch {
+                                try {
+                                    val provider = GitHubAccessTokenProvider(
+                                        clientIdProvider = { clientId },
+                                        credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                    )
+                                    val approvalId = withContext(Dispatchers.IO) {
+                                        PeeLinkGitHubQueueClient(
+                                            repository = repository.fullName,
+                                            branch = branch.name,
+                                            tokenProvider = { provider() },
+                                            ledger = SharedPreferencesPeeLinkTaskLedger(
+                                                context.getSharedPreferences(
+                                                    "pee_link_task_ledger",
+                                                    android.content.Context.MODE_PRIVATE
+                                                )
+                                            )
+                                        ).createRerunApproval(taskId)
+                                    }
+                                    showRerunApprovalConfirmation = false
+                                    if (bridgeEnabled) {
+                                        PeeLinkQueueScheduler.checkNow(context)
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check."
+                                    } else {
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it."
+                                    }
+                                    onStatus(buildStatus)
+                                } catch (error: Exception) {
+                                    buildStatus = "Could not approve rerun: ${error.message ?: error::class.java.simpleName}"
+                                    onStatus(buildStatus)
+                                } finally {
+                                    approvingRerun = false
+                                }
+                            }
+                        }
+                    }
+                ) { Text(if (approvingRerun) "Recording approval…" else "Approve one rerun") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !approvingRerun,
+                    onClick = { showRerunApprovalConfirmation = false }
+                ) { Text("Cancel") }
             }
         )
     }
@@ -480,6 +549,17 @@ fun GitHubBuildPanel(
                                 Text("Task: ${handoff.taskId}", style = MaterialTheme.typography.bodySmall)
                                 Text("Exit code: ${handoff.exitCode?.toString() ?: "not available"} · Duration: ${handoff.executionDurationMs?.let { "${it} ms" } ?: "not available"}", style = MaterialTheme.typography.bodySmall)
                                 Text("Changed files: ${handoff.changedFiles.length()} · Errors: ${handoff.errors.length()} · Artifacts: ${handoff.artifactManifest.length()}", style = MaterialTheme.typography.bodySmall)
+                                if (handoff.status == PeeLinkStatus.NEEDS_APPROVAL) {
+                                    Text(
+                                        "Execution was interrupted and its outcome is ambiguous. Review workspace changes and external side effects before authorizing another attempt.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    OutlinedButton(
+                                        onClick = { showRerunApprovalConfirmation = true },
+                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank()
+                                    ) { Text("Approve one-time rerun…") }
+                                }
                                 if (handoff.structuredLogs.length() > 0) {
                                     Text("Structured logs", style = MaterialTheme.typography.labelMedium)
                                     (0 until minOf(handoff.structuredLogs.length(), 8)).forEach { index ->
