@@ -441,6 +441,16 @@ class PeeLinkQueueWorker(
             errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace after execution"))
             null
         }
+        if (!cancelled && exitCode == 0 && cancellationRequested()) {
+            cancelled = true
+            errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation during workspace finalization"))
+        } else if (!cancelled && exitCode == 0 && executionBudget.isExpired()) {
+            exitCode = TASK_TIMEOUT_EXIT_CODE
+            errors.put(
+                JSONObject().put("type", "task_timeout")
+                    .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget during workspace finalization")
+            )
+        }
         val changedFiles = if (beforeSnapshot != null && afterSnapshot != null) {
             afterSnapshot.changesFrom(beforeSnapshot)
         } else JSONArray()
