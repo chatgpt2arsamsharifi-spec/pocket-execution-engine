@@ -232,9 +232,18 @@ class PeeLinkGitHubQueueClientTest {
         val transport = FakeTransport { method, path, body ->
             assertEquals("PUT", method)
             assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
-            val envelope = JSONObject(body!!)
+            val request = JSONObject(body!!)
+            assertEquals("PEE Link: claim task-00000001", request.getString("message"))
+            assertEquals("main", request.getString("branch"))
+            val envelopeJson = String(
+                java.util.Base64.getDecoder().decode(request.getString("content")),
+                Charsets.UTF_8
+            )
+            val envelope = JSONObject(envelopeJson)
             assertEquals("device-0000001", envelope.getString("claimed_by"))
             assertEquals("task-00000001", envelope.getString("task_id"))
+            assertEquals("idem-00000001", envelope.getString("idempotency_key"))
+            assertEquals("1.0", envelope.getString("protocol_version"))
             GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
         }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
