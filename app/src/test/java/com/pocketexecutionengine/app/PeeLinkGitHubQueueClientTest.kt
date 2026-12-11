@@ -123,6 +123,23 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun rejectsTaskThatExpiresAfterInboxDiscoveryBeforeClaim() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(),
+            { now.plusSeconds(601) }
+        )
+
+        try {
+            client.claimTask(task(expiry = now.plusSeconds(600)), "device-0000001")
+            fail("Expired task must not be claimed")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("expired"))
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
     fun createsClaimMarkerAndPersistsIdempotencyKey() {
         val ledger = FakeLedger()
         val transport = FakeTransport { method, path, body ->
