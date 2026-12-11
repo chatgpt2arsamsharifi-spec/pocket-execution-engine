@@ -132,7 +132,21 @@ class PeeLinkQueueWorker(
                 ledger = ledger
             )
             val activity = PeeLinkQueueActivityStore(applicationContext)
+            val now = Instant.now()
             val tasks = queue.listInboxTasks()
+                .filter { task -> task.notBefore == null || !task.notBefore.isAfter(now) }
+                .filter(::isSupportedTask)
+                .filter { task ->
+                    (0 until task.dependsOn.length()).all { index ->
+                        val dependencyId = task.dependsOn.getString(index)
+                        queue.readResult(dependencyId)?.status == PeeLinkStatus.COMPLETED
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<PeeLinkTask> { it.priority }
+                        .thenBy { it.createdAt }
+                        .thenBy { it.taskId }
+                )
             for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
                 if (isStopped) break
                 if (!isSupportedTask(task)) continue
