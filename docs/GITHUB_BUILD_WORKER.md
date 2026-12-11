@@ -160,3 +160,14 @@ Task-level retry policy is explicit and conservative. `retry_policy.max_attempts
 The pure `PeeLinkRetryPolicy` decision engine distinguishes retryable failures from permanent failures and reports the next eligible timestamp. Permanent failures and exhausted attempt budgets are terminal. This policy is separate from WorkManager's transport retry: network/API failures should resume publication from the cached result and must not consume another Python execution attempt.
 
 This commit establishes and tests the bounded policy calculation. Durable attempt accounting, delayed rescheduling, cancellation checks, and end-to-end worker integration remain the next implementation slice; the current queue worker does not yet apply this policy to Python execution.
+
+
+## Task-level retry and recovery
+
+The queue worker now applies the Task retry policy to Python exit codes explicitly listed in `retry_policy.retry_on_exit_codes`. No exit code is retryable by default. The total attempt budget is bounded to 1–5 executions; the first attempt is included. Backoff is exponential and capped by the Task policy (defaults: 60 seconds initial, one hour maximum; absolute cap 24 hours).
+
+Attempt counters, cached execution Results, and the next retry timestamp are persisted in app-private SharedPreferences. A retry is scheduled as unique delayed WorkManager work with a network constraint, and the deadline is checked again before re-execution. A cached failed Result is retained until its retry becomes due, so ordinary polling does not cause early retries. Disabling the queue cancels the delayed retry work too.
+
+Only declared retryable exit codes are retried. Python exceptions and all other exit codes remain terminal unless the Task author explicitly includes their process exit code. GitHub transport failures remain WorkManager-level retries and use the cached Result rather than consuming another Python attempt. This remains at-least-once execution: a process crash after external side effects but before the result cache is committed can still repeat those side effects.
+
+Physical-device behavior, Doze timing, and real GitHub queue retry cycles remain unverified until tested on an Android device.
