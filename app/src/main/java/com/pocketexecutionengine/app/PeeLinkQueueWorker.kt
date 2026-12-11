@@ -154,7 +154,7 @@ class PeeLinkQueueWorker(
                 }
 
                 val cached = ledger.cachedResult(task.idempotencyKey)
-                val result = cached ?: run {
+                val executionResult = cached ?: run {
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Executing approved Python task locally")
@@ -174,14 +174,19 @@ class PeeLinkQueueWorker(
                             retryable = true
                         )
                     )
-                    executeTask(
-                        task,
-                        queue,
-                        prefs.getBoolean("allow_artifact_uploads", false)
-                    ).also {
-                        // Persist the completed output before attempting network publication.
+                    executeTask(task).also {
+                        // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                     }
+                }
+                val result = uploadTaskArtifacts(
+                    task,
+                    queue,
+                    executionResult,
+                    prefs.getBoolean("allow_artifact_uploads", false)
+                ).also {
+                    // Preserve artifact progress so a network retry never reruns Python.
+                    ledger.cacheResult(task.idempotencyKey, it)
                 }
                 queue.publishResult(result, task.idempotencyKey)
                 activity.record(
@@ -218,11 +223,7 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun executeTask(
-        task: PeeLinkTask,
-        queue: PeeLinkGitHubQueueClient,
-        deviceArtifactUploadsEnabled: Boolean
-    ): PeeLinkResult {
+    private fun executeTask(task: PeeLinkTask): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
         val errors = JSONArray()
@@ -276,42 +277,6 @@ class PeeLinkQueueWorker(
             afterSnapshot.changesFrom(beforeSnapshot)
         } else JSONArray()
         val artifactManifest = JSONArray()
-        if (beforeSnapshot != null && afterSnapshot != null &&
-            deviceArtifactUploadsEnabled &&
-            task.permissionManifest.optBoolean("allow_artifact_upload", false)
-        ) {
-            val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
-            var uploadedBytes = 0
-            val changedPaths = (0 until changedFiles.length()).mapNotNull { index ->
-                changedFiles.optJSONObject(index)?.takeIf {
-                    it.optString("change") == "added" || it.optString("change") == "modified"
-                }?.optString("path")
-            }.toSet()
-            for (index in 0 until allowlist.length()) {
-                val path = allowlist.optString(index)
-                if (path !in changedPaths) continue
-                try {
-                    WorkspaceSnapshot.validateRelativePath(path)
-                    val bytes = WorkspaceSnapshot.readForUpload(
-                        workspace,
-                        path,
-                        PeeLinkGitHubQueueClient.MAX_ARTIFACT_BYTES
-                    )
-                    require(uploadedBytes + bytes.size <= MAX_ARTIFACT_TOTAL_BYTES) {
-                        "Task artifact output exceeds the 2 MiB total upload limit"
-                    }
-                    artifactManifest.put(queue.uploadArtifact(task.taskId, path, bytes))
-                    uploadedBytes += bytes.size
-                } catch (error: Exception) {
-                    errors.put(
-                        JSONObject()
-                            .put("type", "artifact_upload_error")
-                            .put("path", path.take(240))
-                            .put("message", (error.message ?: error::class.java.simpleName).take(240))
-                    )
-                }
-            }
-        }
 
         val completed = Instant.now()
         return PeeLinkResult(
@@ -330,6 +295,73 @@ class PeeLinkQueueWorker(
         )
     }
 
+    /**
+     * Uploads only exact paths requested by the Task, and only when both the
+     * device owner and the Task independently grant artifact-transfer permission.
+     * Network failures propagate so WorkManager retries from the cached execution
+     * Result rather than executing the Python source again.
+     */
+    private fun uploadTaskArtifacts(
+        task: PeeLinkTask,
+        queue: PeeLinkGitHubQueueClient,
+        executionResult: PeeLinkResult,
+        deviceArtifactUploadsEnabled: Boolean
+    ): PeeLinkResult {
+        if (!deviceArtifactUploadsEnabled ||
+            !task.permissionManifest.optBoolean("allow_artifact_upload", false)
+        ) return executionResult
+
+        val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
+        val errors = JSONArray(executionResult.errors.toString())
+        val manifest = JSONArray(executionResult.artifactManifest.toString())
+        if (allowlist.length() > MAX_ARTIFACT_PATHS) {
+            errors.put(JSONObject().put("type", "artifact_policy_error")
+                .put("message", "Task requested more than $MAX_ARTIFACT_PATHS output paths"))
+            return executionResult.copy(errors = errors)
+        }
+
+        val changedEntries = (0 until executionResult.changedFiles.length()).mapNotNull { index ->
+            executionResult.changedFiles.optJSONObject(index)
+        }.filter { it.optString("change") == "added" || it.optString("change") == "modified" }
+            .associateBy { it.optString("path") }
+        val alreadyPublished = (0 until manifest.length()).mapNotNull { index ->
+            manifest.optJSONObject(index)
+        }.associate { it.optString("path") to it.optString("sha256") }
+
+        var uploadedBytes = 0
+        val workspace = File(App.instance.filesDir, "pee-workspace")
+        for (path in (0 until allowlist.length()).map { allowlist.optString(it) }.distinct()) {
+            val changed = changedEntries[path] ?: continue
+            try {
+                WorkspaceSnapshot.validateRelativePath(path)
+                val bytes = WorkspaceSnapshot.readForUpload(
+                    workspace,
+                    path,
+                    PeeLinkGitHubQueueClient.MAX_ARTIFACT_BYTES
+                )
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
+                require(digest == changed.optString("sha256")) {
+                    "Output file changed after the workspace snapshot; refusing upload"
+                }
+                if (alreadyPublished[path] == digest) continue
+                require(uploadedBytes + bytes.size <= MAX_ARTIFACT_TOTAL_BYTES) {
+                    "Task artifact output exceeds the 2 MiB total upload limit"
+                }
+                manifest.put(queue.uploadArtifact(task.taskId, path, bytes))
+                uploadedBytes += bytes.size
+            } catch (error: IllegalArgumentException) {
+                errors.put(
+                    JSONObject()
+                        .put("type", "artifact_policy_error")
+                        .put("path", path.take(240))
+                        .put("message", (error.message ?: "Output rejected").take(240))
+                )
+            }
+        }
+        return executionResult.copy(artifactManifest = manifest, errors = errors)
+    }
+
     companion object {
         private val processMutex = Mutex()
         private const val MAX_TASKS_PER_CYCLE = 3
@@ -337,5 +369,6 @@ class PeeLinkQueueWorker(
         private const val MAX_SOURCE_BYTES = 128 * 1024
         private const val MAX_LOG_CHARS = 32 * 1024
         private const val MAX_ARTIFACT_TOTAL_BYTES = 2 * 1024 * 1024
+        private const val MAX_ARTIFACT_PATHS = 20
     }
 }
