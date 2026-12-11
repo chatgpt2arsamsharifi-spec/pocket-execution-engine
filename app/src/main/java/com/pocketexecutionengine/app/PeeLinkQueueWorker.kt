@@ -131,6 +131,48 @@ object PeeLinkQueueScheduler {
     }
 
     /**
+     * Repairs a crash after the pending marker was saved but before WorkManager
+     * persisted its unique request. Active requests are retained; missing or
+     * finished requests release the stale marker for a later poll.
+     */
+    fun reconcileContinuation(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("continuation_pending", false)) return
+        val workName = prefs.getString("continuation_name", null)
+        if (workName.isNullOrBlank()) {
+            synchronized(this) {
+                check(prefs.edit().remove("continuation_pending").commit()) {
+                    "Could not repair PEE Link continuation state"
+                }
+            }
+            return
+        }
+        val workInfos = try {
+            WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWork(workName)
+                .get(5, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            // An unavailable query is not proof that the work is missing.
+            return
+        }
+        if (PeeLinkContinuationRecovery.shouldClear(
+                pending = true,
+                storedWorkName = workName,
+                queriedWorkName = workName,
+                hasActiveWork = workInfos.any { !it.state.isFinished }
+            )
+        ) {
+            synchronized(this) {
+                if (prefs.getString("continuation_name", null) == workName) {
+                    check(prefs.edit().remove("continuation_name").remove("continuation_pending").commit()) {
+                        "Could not clear stale PEE Link continuation state"
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Keeps only the earliest future wake-up across scheduled Tasks and retries.
      * Distinct timestamp-based work names let a running wake worker schedule its
      * successor without replacing or cancelling itself.
@@ -208,6 +250,7 @@ class PeeLinkQueueWorker(
         withContext(Dispatchers.IO) {
         PeeLinkQueueScheduler.consumeScheduledWake(applicationContext, inputData)
         PeeLinkQueueScheduler.consumeContinuation(applicationContext, inputData)
+        PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
