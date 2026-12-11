@@ -47,7 +47,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                 children.sortedBy { it.name }.forEach { child ->
                     if (child.isSymbolicLink(canonicalRoot)) return@forEach
                     if (child.isDirectory) {
-                        if (child.name !in EXCLUDED_DIRECTORIES) {
+                        if (child.name.lowercase() !in EXCLUDED_DIRECTORIES) {
                             val relative = if (relativeDirectory.isEmpty()) child.name else "${relativeDirectory}/${child.name}"
                             visit(child, relative)
                         }
@@ -98,7 +98,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
             require(segments.all { it.isNotBlank() && it != "." && it != ".." && it.matches(Regex("[A-Za-z0-9._-]{1,100}")) }) {
                 "Output path contains an unsupported segment"
             }
-            require(segments.none { it in EXCLUDED_DIRECTORIES || isSensitiveName(it) }) {
+            require(segments.none { it.lowercase() in EXCLUDED_DIRECTORIES || isSensitiveName(it) }) {
                 "Output path targets an excluded directory or sensitive-looking file"
             }
         }
