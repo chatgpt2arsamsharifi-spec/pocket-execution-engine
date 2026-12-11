@@ -80,6 +80,16 @@ Each accepted Python Task receives one monotonic seven-minute budget covering th
 
 The PEE Link panel exposes an explicit **Emergency stop** action. It first persists the queue's disabled state, then cancels the periodic poll, immediate check, delayed retry, and every WorkManager request tagged as PEE Link execution. All queue requests carry the same tag so future worker entry points are included without relying only on their unique-work names. The worker also rechecks the persisted enabled flag between Tasks and includes it in the cooperative cancellation check between Python steps. Cancellation of an active coroutine reaches the executor client, which terminates the dedicated executor process where the platform permits. This is a local stop control, not a rollback mechanism: external side effects that already occurred cannot be undone, and Android process termination remains subject to OS scheduling.
 
+## Fair queue scheduling and priority aging
+
+Eligible Tasks are ordered by effective priority, then original creation time,
+then Task ID for deterministic tie-breaking. Effective priority starts at the
+Task's declared 0-100 priority and gains one point for each full minute waiting,
+capped at 100. This preserves priority for fresh work while ensuring an old
+low-priority Task can eventually reach the top instead of being starved forever.
+Future-scheduled Tasks and Tasks with unresolved dependencies are filtered out
+before ordering, so aging never bypasses their eligibility constraints.
+
 ## PEE Link GitHub queue worker (first executable slice)
 
 The Android app now includes a WorkManager-backed queue consumer:

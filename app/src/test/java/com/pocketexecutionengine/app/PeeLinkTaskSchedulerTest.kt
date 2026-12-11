@@ -97,6 +97,38 @@ class PeeLinkTaskSchedulerTest {
     }
 
     @Test
+    fun waitingAgeGraduallyRaisesPriorityAndPreventsStarvation() {
+        val oldLowPriority = task(
+            "task-aged-low-0001",
+            priority = 10,
+            createdOffset = 100 * 60L
+        )
+        val freshHighPriority = task("task-fresh-high-0001", priority = 90)
+        val ordered = PeeLinkTaskScheduler.orderEligible(
+            listOf(freshHighPriority, oldLowPriority), now
+        ) { true }
+        assertEquals(
+            listOf(oldLowPriority.taskId, freshHighPriority.taskId),
+            ordered.map { it.taskId }
+        )
+        assertEquals(100, PeeLinkTaskScheduler.effectivePriority(oldLowPriority, now))
+    }
+
+    @Test
+    fun newHighPriorityTaskStillBeatsFreshLowPriorityTask() {
+        val low = task("task-fresh-low-0001", priority = 10)
+        val high = task("task-fresh-high-0002", priority = 90)
+        val ordered = PeeLinkTaskScheduler.orderEligible(listOf(low, high), now) { true }
+        assertEquals(listOf(high.taskId, low.taskId), ordered.map { it.taskId })
+    }
+
+    @Test
+    fun futureCreationTimeDoesNotGrantNegativeAgeBonus() {
+        val slightlyFuture = task("task-future-created-0001", priority = 20, createdOffset = -30)
+        assertEquals(20, PeeLinkTaskScheduler.effectivePriority(slightlyFuture, now))
+    }
+
+    @Test
     fun defersFutureTasksAndTasksWithIncompleteDependencies() {
         val ready = task("task-ready-0001")
         val scheduled = task("task-later-0001", notBefore = now.plusSeconds(60))

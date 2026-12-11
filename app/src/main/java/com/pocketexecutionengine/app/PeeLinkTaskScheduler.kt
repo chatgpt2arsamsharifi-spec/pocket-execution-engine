@@ -38,9 +38,19 @@ object PeeLinkTaskScheduler {
                 }
             }
             .sortedWith(
-                compareByDescending<PeeLinkTask> { it.priority }
+                compareByDescending<PeeLinkTask> { effectivePriority(it, now) }
                     .thenBy { it.createdAt }
                     .thenBy { it.taskId }
             )
             .toList()
+
+    /** Adds one priority point per minute of waiting, capped at the protocol maximum. */
+    fun effectivePriority(task: PeeLinkTask, now: Instant): Int {
+        val ageSeconds = java.time.Duration.between(task.createdAt, now).seconds.coerceAtLeast(0)
+        val ageBonus = ageSeconds / AGING_INTERVAL_SECONDS
+        return (task.priority.toLong() + ageBonus).coerceAtMost(MAX_PRIORITY.toLong()).toInt()
+    }
+
+    const val AGING_INTERVAL_SECONDS = 60L
+    const val MAX_PRIORITY = 100
 }
