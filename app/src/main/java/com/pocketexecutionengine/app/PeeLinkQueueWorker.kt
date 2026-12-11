@@ -142,9 +142,29 @@ class PeeLinkQueueWorker(
                 }
 
                 val cached = ledger.cachedResult(task.idempotencyKey)
-                val result = cached ?: executeTask(task).also {
-                    // Persist the completed output before attempting network publication.
-                    ledger.cacheResult(task.idempotencyKey, it)
+                val result = cached ?: run {
+                    // Publish an observable running state before starting local execution.
+                    val runningAt = Instant.now()
+                    queue.publishResult(
+                        PeeLinkResult(
+                            taskId = task.taskId,
+                            status = PeeLinkStatus.RUNNING,
+                            startedAt = runningAt,
+                            completedAt = null,
+                            executionDurationMs = null,
+                            exitCode = null,
+                            structuredLogs = JSONArray(),
+                            errors = JSONArray(),
+                            testResults = JSONArray(),
+                            changedFiles = JSONArray(),
+                            artifactManifest = JSONArray(),
+                            retryable = true
+                        )
+                    )
+                    executeTask(task).also {
+                        // Persist the completed output before attempting network publication.
+                        ledger.cacheResult(task.idempotencyKey, it)
+                    }
                 }
                 queue.publishResult(result, task.idempotencyKey)
             }
