@@ -54,6 +54,7 @@ fun GitHubBuildPanel(
     var showRepositories by remember { mutableStateOf(false) }
     var showBranches by remember { mutableStateOf(false) }
     var showSyncWarning by remember { mutableStateOf(false) }
+    var showEmergencyStopConfirmation by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var inspectingKotlin by remember { mutableStateOf(false) }
     var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
@@ -144,6 +145,32 @@ fun GitHubBuildPanel(
             },
             dismissButton = {
                 TextButton(onClick = { showSyncWarning = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showEmergencyStopConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showEmergencyStopConfirmation = false },
+            title = { Text("Emergency stop PEE Link?") },
+            text = {
+                Text(
+                    "This disables automatic polling and cancels queued, delayed-retry, and active PEE Link worker jobs on this device. " +
+                        "An executing Python step is terminated through the dedicated executor process when cancellation is delivered. " +
+                        "External side effects that already happened cannot be rolled back."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showEmergencyStopConfirmation = false
+                    PeeLinkQueueScheduler.emergencyStop(context)
+                    bridgeEnabled = false
+                    buildStatus = "EMERGENCY STOP: PEE Link polling and worker jobs were cancelled on this device."
+                    onStatus(buildStatus)
+                }) { Text("Stop all PEE Link work") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmergencyStopConfirmation = false }) { Text("Keep running") }
             }
         )
     }
@@ -566,6 +593,10 @@ fun GitHubBuildPanel(
                             },
                             enabled = bridgeEnabled
                         ) { Text("Disable") }
+                        OutlinedButton(
+                            onClick = { showEmergencyStopConfirmation = true },
+                            enabled = bridgeEnabled
+                        ) { Text("Emergency stop") }
                     }
                 }
             }
