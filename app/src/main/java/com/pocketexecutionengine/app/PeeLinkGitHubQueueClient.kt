@@ -383,7 +383,8 @@ class PeeLinkGitHubQueueClient(
                 task,
                 clock(),
                 deviceWorkspaceOperationsEnabled = true,
-                devicePythonExecutionEnabled = true
+                devicePythonExecutionEnabled = true,
+                deviceInputDownloadsEnabled = true
             ) == null
         ) {
             "Task no longer satisfies the execution security policy"
