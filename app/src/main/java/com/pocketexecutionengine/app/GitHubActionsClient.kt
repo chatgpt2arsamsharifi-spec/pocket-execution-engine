@@ -361,10 +361,11 @@ internal class UrlConnectionGitHubTransport(
             val responseBody = stream?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
             } ?: ""
-            val headers = connection.headerFields
-                .filterKeys { it != null }
-                .mapKeys { it.key.lowercase(java.util.Locale.ROOT) }
-                .mapValues { it.value.joinToString(",") }
+            val headers = connection.headerFields.entries.mapNotNull { entry ->
+                entry.key?.let { key ->
+                    key.lowercase(java.util.Locale.ROOT) to entry.value.joinToString(",")
+                }
+            }.toMap()
             return GitHubHttpResponse(status, responseBody, headers)
         } finally {
             connection.disconnect()
