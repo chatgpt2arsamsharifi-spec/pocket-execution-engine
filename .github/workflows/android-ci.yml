@@ -98,7 +98,8 @@ jobs:
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 35
-          target: google_apis
+          # ATD images are optimized for automated instrumentation testing and omit interactive Google APIs UI.
+          target: google_atd
           arch: x86_64
           profile: pixel_2
           # The default AVD userdata partition is larger than the free disk
@@ -106,9 +107,17 @@ jobs:
           disk-size: 3G
           ram-size: 2048M
           disable-animations: true
+          emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -wipe-data
           pre-emulator-launch-script: bash scripts/configure-avd-userdata.sh
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            mkdir -p app/build/pee-diagnostics
+            set +e
+            bash -o pipefail -c 'gradle --no-daemon :app:connectedDebugAndroidTest 2>&1 | tee app/build/pee-diagnostics/instrumented-tests.log'
+            test_status=$?
+            adb logcat -d -v threadtime > app/build/pee-diagnostics/instrumented-logcat.txt
+            grep -E "PeeExecutorService|python.stderr|python.stdout|AndroidRuntime|Chaquopy" app/build/pee-diagnostics/instrumented-logcat.txt | tail -n 250 || true
+            exit "$test_status"
 
       - name: Upload build and test reports
         if: always()
