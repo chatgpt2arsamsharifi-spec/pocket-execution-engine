@@ -323,6 +323,7 @@ private fun ExecutionScreen() {
                             githubAuthJob?.cancel()
                             githubAuthJob = null
                             githubAuthorization = null
+                            PeeLinkQueueScheduler.disable(context)
                             githubTokenStore.clear()
                             githubConnected = false
                             githubAuthStatus = "GitHub disconnected and local credentials cleared."
