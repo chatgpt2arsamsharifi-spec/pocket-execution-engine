@@ -65,7 +65,7 @@ class WorkspaceSnapshotTest {
     @Test
     fun readsOnlyBoundedWorkspaceFiles() {
         val root = temporary.newFolder("workspace")
-        java.io.File(root, "report.txt").writeBytes(byteArrayOf(0, 1, 2, 255))
+        java.io.File(root, "report.txt").writeBytes(byteArrayOf(0, 1, 2, 255.toByte()))
         assertArrayEquals(
             byteArrayOf(0, 1, 2, 255),
             WorkspaceSnapshot.readForUpload(root, "report.txt", 8)
