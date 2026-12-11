@@ -358,3 +358,11 @@ Python side effects exactly-once; local crash-journal and `needs_approval`
 semantics still apply. The Contents API's create-only conflict is the
 coordination primitive; this is not a general distributed transaction.
 
+For remote-claim diagnostics, PEE first reads the Task-scoped marker. If it
+does not exist, the worker may inspect the global idempotency marker using the
+Task's expected idempotency key. The fallback is accepted only when the
+envelope's Task ID and key both match; malformed or mismatched envelopes fail
+closed. This exposes owner and claim time when a process stopped between the
+two marker writes, so stale-claim review does not incorrectly report missing
+ownership metadata.
+
