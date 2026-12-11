@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 
 _lock = threading.RLock()
@@ -128,24 +129,43 @@ def run_code(source: str) -> str:
     return out or "(no output)"
 
 
-def run_task(source: str) -> str:
-    """Execute one Bridge task and return a structured JSON envelope."""
+def run_task(source: str, timeout_seconds: float = 120.0) -> str:
+    """Execute one Bridge task with a cooperative bytecode deadline."""
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+        raise ValueError("timeout_seconds must be a number")
+    if not 0 < timeout_seconds <= 300:
+        raise ValueError("timeout_seconds must be between 0 and 300 seconds")
     stdout, stderr = _BoundedStringIO(_MAX_TASK_OUTPUT_CHARS), _BoundedStringIO(_MAX_TASK_OUTPUT_CHARS)
     error = None
     exit_code = 0
     with _lock:
+        previous_trace = sys.gettrace()
+        deadline = time.monotonic() + float(timeout_seconds)
+
+        def deadline_trace(frame, event, arg):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("PEE task exceeded its cooperative execution deadline")
+            return deadline_trace
+
         try:
             if _workspace is not None:
                 os.chdir(_workspace)
-            with redirect_stdout(stdout), redirect_stderr(stderr):
-                exec(compile(source, "<pee-link-task>", "exec"), _namespace, _namespace)
-        except BaseException as exc:
-            exit_code = 1
-            error = {
-                "type": type(exc).__name__,
-                "message": str(exc)[:2000],
-            }
-            traceback.print_exc(file=stderr)
+            sys.settrace(deadline_trace)
+            try:
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exec(compile(source, "<pee-link-task>", "exec"), _namespace, _namespace)
+            except BaseException as exc:
+                # Restore tracing before formatting the traceback so an expired
+                # deadline cannot interrupt error reporting itself.
+                sys.settrace(previous_trace)
+                exit_code = 1
+                error = {
+                    "type": type(exc).__name__,
+                    "message": str(exc)[:2000],
+                }
+                traceback.print_exc(file=stderr)
+        finally:
+            sys.settrace(previous_trace)
     return json.dumps({
         "exit_code": exit_code,
         "stdout": stdout.captured(),
