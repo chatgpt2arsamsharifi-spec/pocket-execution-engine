@@ -137,6 +137,19 @@ class PeeLinkGitHubQueueClient(
      */
     fun createRerunApproval(taskId: String): String {
         validateTaskId(taskId)
+        val taskFile = readFile("bridge/v1/inbox/$taskId.json")
+            ?: throw IllegalStateException("Task is missing from the configured inbox")
+        val task = PeeLinkTask.fromJson(JSONObject(decodeContent(taskFile)))
+        require(task.taskId == taskId) { "Task ID does not match its inbox path" }
+        require(task.expiresAt.isAfter(clock())) { "Expired Tasks cannot be approved for rerun" }
+        require(PeeLinkTaskSecurityPolicy.rejectionReason(task) == null) {
+            "Task no longer satisfies the execution security policy"
+        }
+        val currentResult = readResult(taskId)
+            ?: throw IllegalStateException("Task has no published Result to review")
+        require(currentResult.status == PeeLinkStatus.NEEDS_APPROVAL) {
+            "Only a Task in needs_approval can receive a rerun approval"
+        }
         val path = "bridge/v1/control/$taskId.json"
         val existing = readFile(path)
         var existingSha: String? = null
