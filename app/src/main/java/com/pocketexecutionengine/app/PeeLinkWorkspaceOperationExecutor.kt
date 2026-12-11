@@ -53,7 +53,9 @@ object PeeLinkWorkspaceOperationExecutor {
         var exitCode = 0
         var timedOut = false
         val startedNanos = System.nanoTime()
-        require(timeBudgetMillis >= 0L) { "Workspace Task time budget cannot be negative" }
+        require(timeBudgetMillis in 0L..MAX_EXECUTION_TIME_MILLIS) {
+            "Workspace Task time budget must be between 0 and $MAX_EXECUTION_TIME_MILLIS ms"
+        }
         val deadlineNanos = startedNanos + timeBudgetMillis * 1_000_000L
 
         fun deadlineExpired(): Boolean = System.nanoTime() >= deadlineNanos
