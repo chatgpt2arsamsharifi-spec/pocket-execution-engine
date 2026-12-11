@@ -376,7 +376,7 @@ internal class UrlConnectionGitHubTransport(
             Thread.sleep(delayMillis)
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw java.io.IOException("GitHub request retry was interrupted", interrupted)
+            throw IllegalStateException("GitHub request retry was interrupted", interrupted)
         }
     }
 }
