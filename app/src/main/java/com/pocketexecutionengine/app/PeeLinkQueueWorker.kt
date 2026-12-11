@@ -27,7 +27,7 @@ object PeeLinkQueueScheduler {
     const val PREFS = "pee_bridge_settings"
     const val UNIQUE_PERIODIC_NAME = "pee-link-periodic-poll"
     const val UNIQUE_IMMEDIATE_NAME = "pee-link-immediate-poll"
-    const val UNIQUE_CONTINUATION_NAME = "pee-link-continuation"
+    const val UNIQUE_CONTINUATION_PREFIX = "pee-link-continuation-"
     const val UNIQUE_WAKE_PREFIX = "pee-link-wake-"
     const val EXECUTION_WORK_TAG = "pee-link-execution"
 
@@ -72,9 +72,10 @@ object PeeLinkQueueScheduler {
         } else {
             manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
             manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
-            manager.cancelUniqueWork(UNIQUE_CONTINUATION_NAME)
+            prefs.getString("continuation_name", null)?.let { manager.cancelUniqueWork(it) }
             manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
-            prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()
+            prefs.edit().remove("continuation_name").remove("continuation_pending")
+                .remove("queue_wake_at").remove("queue_wake_name").commit()
         }
     }
 
@@ -89,25 +90,44 @@ object PeeLinkQueueScheduler {
         val manager = WorkManager.getInstance(context)
         manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
         manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
-        manager.cancelUniqueWork(UNIQUE_CONTINUATION_NAME)
+        prefs.getString("continuation_name", null)?.let { manager.cancelUniqueWork(it) }
         manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
-        check(prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()) {
+        check(prefs.edit().remove("continuation_name").remove("continuation_pending")
+            .remove("queue_wake_at").remove("queue_wake_name").commit()) {
             "Could not clear scheduled PEE Link wake-up"
         }
     }
 
     /** Enqueue one continuation when a bounded poll leaves more eligible Tasks. */
+    @Synchronized
     fun scheduleContinuation(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) return
+        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false) ||
+            prefs.getBoolean("continuation_pending", false)
+        ) return
+        val workName = UNIQUE_CONTINUATION_PREFIX + UUID.randomUUID()
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
             .addTag(EXECUTION_WORK_TAG)
             .setInitialDelay(1, TimeUnit.SECONDS)
+            .setInputData(Data.Builder().putString("continuation_work_name", workName).build())
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            UNIQUE_CONTINUATION_NAME, ExistingWorkPolicy.KEEP, request
-        )
+        check(prefs.edit().putBoolean("continuation_pending", true).putString("continuation_name", workName).commit()) {
+            "Could not persist PEE Link continuation state"
+        }
+        WorkManager.getInstance(context).enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun consumeContinuation(context: Context, inputData: Data) {
+        val workName = inputData.getString("continuation_work_name") ?: return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        synchronized(this) {
+            if (prefs.getString("continuation_name", null) == workName) {
+                check(prefs.edit().remove("continuation_name").remove("continuation_pending").commit()) {
+                    "Could not consume PEE Link continuation state"
+                }
+            }
+        }
     }
 
     /**
@@ -187,6 +207,7 @@ class PeeLinkQueueWorker(
     override suspend fun doWork(): ListenableWorker.Result = processMutex.withLock {
         withContext(Dispatchers.IO) {
         PeeLinkQueueScheduler.consumeScheduledWake(applicationContext, inputData)
+        PeeLinkQueueScheduler.consumeContinuation(applicationContext, inputData)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
