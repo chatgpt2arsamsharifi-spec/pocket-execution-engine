@@ -32,7 +32,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
     companion object {
         const val MAX_FILES = 2000
         const val MAX_SCANNED_BYTES = 25L * 1024L * 1024L
-        private val EXCLUDED_DIRECTORIES = setOf(".git", ".gradle", ".idea", ".kotlin", ".svn", "build", "node_modules", ".venv", "venv", "__pycache__", ".ssh", "secrets", "credentials", "private", "certs")
+        private val EXCLUDED_DIRECTORIES = setOf(".git", ".gradle", ".idea", ".kotlin", ".svn", "build", "build-artifacts", "node_modules", ".venv", "venv", "__pycache__", ".ssh", "secrets", "credentials", "private", "certs")
         private val EXCLUDED_NAMES = setOf("local.properties", "google-services.json", "credentials.json", "id_rsa", "id_ed25519", ".env", ".npmrc", ".pypirc", ".netrc", "known_hosts", "authorized_keys")
         private val EXCLUDED_SUFFIXES = listOf(".keystore", ".jks", ".p12", ".pfx", ".pem", ".key", ".token", ".secret", ".crt", ".der")
 
