@@ -151,3 +151,12 @@ ChatGPT authoring checklist:
 7. Publish the JSON file to the selected inbox branch and report the Task ID. Then read its Result from `bridge/v1/results/{task_id}.json` when PEE publishes it.
 
 Dependency Tasks are gated on a completed Result, not merely on a claim or running marker. If a dependency fails or never publishes a completed Result, dependent Tasks remain queued. This first scheduler does not automatically cancel dependents or resolve dependency cycles; authors should only reference already-created Tasks and avoid cycles.
+
+
+## PEE Link retry policy foundation
+
+Task-level retry policy is explicit and conservative. `retry_policy.max_attempts` counts total executions (including the first) and defaults to `1`, so a Task never repeats automatically unless its author opts in. The supported maximum is five attempts. Backoff starts at 60 seconds by default, doubles after each failed attempt, and is capped at one hour by default (hard maximum: 24 hours). Invalid or excessive policy values are rejected.
+
+The pure `PeeLinkRetryPolicy` decision engine distinguishes retryable failures from permanent failures and reports the next eligible timestamp. Permanent failures and exhausted attempt budgets are terminal. This policy is separate from WorkManager's transport retry: network/API failures should resume publication from the cached result and must not consume another Python execution attempt.
+
+This commit establishes and tests the bounded policy calculation. Durable attempt accounting, delayed rescheduling, cancellation checks, and end-to-end worker integration remain the next implementation slice; the current queue worker does not yet apply this policy to Python execution.
