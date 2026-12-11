@@ -337,7 +337,17 @@ class PeeLinkQueueWorker(
             )
             val now = Instant.now()
             val allowRemoteWorkspaceOperations = prefs.getBoolean("allow_remote_workspace_operations", false)
-            val allDiscoveredTasks = queue.listInboxTasks().filter { task ->
+            val inboxTasks = queue.listInboxTasks()
+            if (!allowRemoteWorkspaceOperations) {
+                inboxTasks.filter { it.operationType == "workspace" }.forEach { task ->
+                    activity.record(
+                        task.taskId,
+                        "permission_wait",
+                        "Workspace Task is waiting for the device owner's workspace-operation opt-in"
+                    )
+                }
+            }
+            val allDiscoveredTasks = inboxTasks.filter { task ->
                 isSupportedTask(task, allowRemoteWorkspaceOperations)
             }
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
