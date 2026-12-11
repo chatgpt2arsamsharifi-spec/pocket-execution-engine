@@ -2,6 +2,7 @@ package com.pocketexecutionengine.app
 
 import android.content.Context
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -26,7 +27,8 @@ object PeeLinkQueueScheduler {
     const val PREFS = "pee_bridge_settings"
     const val UNIQUE_PERIODIC_NAME = "pee-link-periodic-poll"
     const val UNIQUE_IMMEDIATE_NAME = "pee-link-immediate-poll"
-    const val UNIQUE_RETRY_NAME = "pee-link-delayed-retry"
+    const val UNIQUE_CONTINUATION_NAME = "pee-link-continuation"
+    const val UNIQUE_WAKE_PREFIX = "pee-link-wake-"
     const val EXECUTION_WORK_TAG = "pee-link-execution"
 
     fun configure(
@@ -70,8 +72,9 @@ object PeeLinkQueueScheduler {
         } else {
             manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
             manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
-            manager.cancelUniqueWork(UNIQUE_RETRY_NAME)
+            manager.cancelUniqueWork(UNIQUE_CONTINUATION_NAME)
             manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
+            prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()
         }
     }
 
@@ -86,21 +89,77 @@ object PeeLinkQueueScheduler {
         val manager = WorkManager.getInstance(context)
         manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
         manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
-        manager.cancelUniqueWork(UNIQUE_RETRY_NAME)
+        manager.cancelUniqueWork(UNIQUE_CONTINUATION_NAME)
         manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
+        check(prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()) {
+            "Could not clear scheduled PEE Link wake-up"
+        }
     }
 
-    fun scheduleRetry(context: Context, delaySeconds: Long) {
+    /** Enqueue one continuation when a bounded poll leaves more eligible Tasks. */
+    fun scheduleContinuation(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) return
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
             .addTag(EXECUTION_WORK_TAG)
-            .setInitialDelay(delaySeconds.coerceAtLeast(1), TimeUnit.SECONDS)
-            .setConstraints(
-                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            )
+            .setInitialDelay(1, TimeUnit.SECONDS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            UNIQUE_RETRY_NAME, ExistingWorkPolicy.REPLACE, request
+            UNIQUE_CONTINUATION_NAME, ExistingWorkPolicy.KEEP, request
         )
+    }
+
+    /**
+     * Keeps only the earliest future wake-up across scheduled Tasks and retries.
+     * Distinct timestamp-based work names let a running wake worker schedule its
+     * successor without replacing or cancelling itself.
+     */
+    @Synchronized
+    fun scheduleWakeAt(context: Context, wakeAt: Instant) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) return
+        val now = Instant.now()
+        if (!wakeAt.isAfter(now)) return
+        val existingAt = prefs.getString("queue_wake_at", null)?.let {
+            try { Instant.parse(it) } catch (_: Exception) { null }
+        }
+        if (existingAt != null && existingAt.isAfter(now) && !wakeAt.isBefore(existingAt)) return
+
+        prefs.getString("queue_wake_name", null)?.let { WorkManager.getInstance(context).cancelUniqueWork(it) }
+        val wakeName = UNIQUE_WAKE_PREFIX + wakeAt.toEpochMilli()
+        val delayMillis = java.time.Duration.between(now, wakeAt).toMillis().coerceAtLeast(1_000L)
+        val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
+            .addTag(EXECUTION_WORK_TAG)
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+            .setInputData(
+                Data.Builder()
+                    .putString("scheduled_wake_at", wakeAt.toString())
+                    .putString("scheduled_wake_name", wakeName)
+                    .build()
+            )
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        check(prefs.edit().putString("queue_wake_at", wakeAt.toString())
+            .putString("queue_wake_name", wakeName).commit()) {
+            "Could not persist scheduled PEE Link wake-up"
+        }
+        WorkManager.getInstance(context).enqueueUniqueWork(wakeName, ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun consumeScheduledWake(context: Context, inputData: Data) {
+        val wakeAt = inputData.getString("scheduled_wake_at") ?: return
+        val wakeName = inputData.getString("scheduled_wake_name") ?: return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        synchronized(this) {
+            if (prefs.getString("queue_wake_at", null) == wakeAt &&
+                prefs.getString("queue_wake_name", null) == wakeName
+            ) {
+                check(prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()) {
+                    "Could not consume scheduled PEE Link wake-up"
+                }
+            }
+        }
     }
 
     fun checkNow(context: Context) {
@@ -127,6 +186,7 @@ class PeeLinkQueueWorker(
 
     override suspend fun doWork(): ListenableWorker.Result = processMutex.withLock {
         withContext(Dispatchers.IO) {
+        PeeLinkQueueScheduler.consumeScheduledWake(applicationContext, inputData)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
@@ -161,7 +221,15 @@ class PeeLinkQueueWorker(
                 }
             )
             val now = Instant.now()
-            val discoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
+            val discoveredTasks = queue.listInboxTasks()
+                .filter(::isSupportedTask)
+                .filterNot { ledger.isClaimedByAnotherDevice(it.taskId) }
+            val retryWakeTimes = discoveredTasks.mapNotNull { task ->
+                ledger.retryAt(task.idempotencyKey)?.let { task.taskId to it }
+            }.toMap()
+            PeeLinkTaskScheduler.earliestWakeAt(discoveredTasks, retryWakeTimes, now)?.let {
+                PeeLinkQueueScheduler.scheduleWakeAt(applicationContext, it)
+            }
             val dueCandidates = discoveredTasks.filter { task ->
                 task.notBefore == null || !task.notBefore.isAfter(now)
             }
@@ -197,19 +265,30 @@ class PeeLinkQueueWorker(
                     )
                 }
             val processableTasks = dueCandidates.filter { task ->
-                dependencyReports[task.taskId]?.state != PeeLinkDependencyState.WAITING
+                val dependencyState = dependencyReports[task.taskId]?.state
+                val retryAt = ledger.retryAt(task.idempotencyKey)
+                if (dependencyState != PeeLinkDependencyState.BLOCKED && retryAt?.isAfter(now) == true) {
+                    activity.record(task.taskId, "retry_wait", "Retry is scheduled for " + retryAt)
+                    false
+                } else dependencyState != PeeLinkDependencyState.WAITING
             }
             val tasks = PeeLinkTaskScheduler.orderEligible(
                 tasks = processableTasks,
                 now = now
             ) { true }
-            for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
+            var claimedForCycle = 0
+            var continuationNeeded = false
+            for (task in tasks) {
+                if (claimedForCycle >= MAX_TASKS_PER_CYCLE) {
+                    continuationNeeded = true
+                    break
+                }
                 if (isStopped || !prefs.getBoolean("enabled", false)) break
                 activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
 
                 when (queue.claimTask(task, deviceId)) {
                     PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE -> {
-                        activity.record(task.taskId, "claimed", "Claimed by another PEE device")
+                        activity.record(task.taskId, "remote_claimed", "Claimed by another PEE device; skipped on this device")
                         continue
                     }
                     PeeLinkClaimOutcome.ALREADY_PROCESSED -> {
@@ -218,6 +297,7 @@ class PeeLinkQueueWorker(
                     }
                     PeeLinkClaimOutcome.CLAIMED,
                     PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE -> {
+                        claimedForCycle++
                         activity.record(task.taskId, "claimed", "Claim owned by this device")
                     }
                 }
@@ -371,7 +451,6 @@ class PeeLinkQueueWorker(
                     val dueAt = ledger.retryAt(task.idempotencyKey) ?: decision.nextAttemptAt!!
                     if (!PeeLinkRetryPolicy.isDue(dueAt, Instant.now())) {
                         val delay = java.time.Duration.between(Instant.now(), dueAt).seconds.coerceAtLeast(1)
-                        PeeLinkQueueScheduler.scheduleRetry(applicationContext, delay)
                         activity.record(task.taskId, "retry_wait", "Retry scheduled in " + delay + "s")
                         continue
                     }
@@ -464,7 +543,6 @@ class PeeLinkQueueWorker(
                     if (decision.shouldRetry) {
                         ledger.setRetryAt(task.idempotencyKey, decision.nextAttemptAt!!)
                         queue.publishResult(executionResult)
-                        PeeLinkQueueScheduler.scheduleRetry(applicationContext, decision.delaySeconds)
                         activity.record(task.taskId, "retry_wait", "Retry scheduled in " + decision.delaySeconds + "s")
                         continue
                     }
@@ -489,6 +567,15 @@ class PeeLinkQueueWorker(
                     if (result.status == PeeLinkStatus.COMPLETED) "completed" else "failed",
                     if (result.status == PeeLinkStatus.COMPLETED) "Task finished successfully" else "Task finished with an execution error"
                 )
+            }
+            if (continuationNeeded && !isStopped && prefs.getBoolean("enabled", false)) {
+                PeeLinkQueueScheduler.scheduleContinuation(applicationContext)
+            }
+            val latestRetryWakeTimes = discoveredTasks.mapNotNull { task ->
+                ledger.retryAt(task.idempotencyKey)?.let { task.taskId to it }
+            }.toMap()
+            PeeLinkTaskScheduler.earliestWakeAt(discoveredTasks, latestRetryWakeTimes, Instant.now())?.let {
+                PeeLinkQueueScheduler.scheduleWakeAt(applicationContext, it)
             }
             ListenableWorker.Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

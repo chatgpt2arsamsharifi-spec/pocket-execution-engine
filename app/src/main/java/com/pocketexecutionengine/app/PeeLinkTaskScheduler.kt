@@ -7,6 +7,16 @@ import java.time.Instant
  * by the transport adapter so this policy can be tested without Android/GitHub.
  */
 object PeeLinkTaskScheduler {
+    fun earliestWakeAt(
+        tasks: List<PeeLinkTask>,
+        retryAtByTaskId: Map<String, Instant>,
+        now: Instant
+    ): Instant? = sequence {
+        tasks.mapNotNull { it.notBefore?.takeIf { at -> at.isAfter(now) } }.forEach { yield(it) }
+        tasks.mapNotNull { retryAtByTaskId[it.taskId]?.takeIf { at -> at.isAfter(now) } }
+            .forEach { yield(it) }
+    }.minOrNull()
+
     fun orderEligible(
         tasks: List<PeeLinkTask>,
         now: Instant,

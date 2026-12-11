@@ -36,6 +36,27 @@ class PeeLinkTaskSchedulerTest {
     )
 
     @Test
+    fun choosesEarliestFutureTaskOrRetryWakeAndIgnoresPastTimes() {
+        val scheduled = task("task-scheduled-0001", notBefore = now.plusSeconds(600))
+        val retrying = task("task-retry-0001")
+        val earlier = now.plusSeconds(120)
+        val result = PeeLinkTaskScheduler.earliestWakeAt(
+            listOf(scheduled, retrying),
+            mapOf(retrying.taskId to earlier),
+            now
+        )
+        assertEquals(earlier, result)
+        assertEquals(
+            null,
+            PeeLinkTaskScheduler.earliestWakeAt(
+                listOf(task("task-past-0001", notBefore = now.minusSeconds(1))),
+                emptyMap(),
+                now
+            )
+        )
+    }
+
+    @Test
     fun ordersByPriorityThenCreationTimeThenTaskId() {
         val tasks = listOf(
             task("task-low-0001", priority = 10),

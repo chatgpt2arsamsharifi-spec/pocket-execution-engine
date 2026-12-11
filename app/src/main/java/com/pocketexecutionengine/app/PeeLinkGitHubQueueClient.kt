@@ -29,6 +29,8 @@ interface PeeLinkTaskLedger {
     fun isExecutionInProgress(idempotencyKey: String): Boolean = false
     fun markExecutionStarted(idempotencyKey: String) {}
     fun clearExecutionStarted(idempotencyKey: String) {}
+    fun isClaimedByAnotherDevice(taskId: String): Boolean = false
+    fun recordClaimedByAnotherDevice(taskId: String) {}
     fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String): Boolean = false
     fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
     fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
@@ -120,6 +122,7 @@ class PeeLinkGitHubQueueClient(
             ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
         }
+        ledger.recordClaimedByAnotherDevice(task.taskId)
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
     }
 
@@ -453,6 +456,17 @@ class SharedPreferencesPeeLinkTaskLedger(
     override fun clearExecutionStarted(idempotencyKey: String) {
         check(preferences.edit().remove("execution_started_" + idempotencyKey).commit()) {
             "Could not clear PEE Link execution journal"
+        }
+    }
+
+    @Synchronized
+    override fun isClaimedByAnotherDevice(taskId: String): Boolean =
+        preferences.getBoolean("remote_claimed_" + taskId, false)
+
+    @Synchronized
+    override fun recordClaimedByAnotherDevice(taskId: String) {
+        check(preferences.edit().putBoolean("remote_claimed_" + taskId, true).commit()) {
+            "Could not persist remote PEE Link claim marker"
         }
     }
 

@@ -29,6 +29,9 @@ class PeeLinkGitHubQueueClientTest {
         override fun isExecutionInProgress(idempotencyKey: String) = idempotencyKey in inProgress
         override fun markExecutionStarted(idempotencyKey: String) { inProgress.add(idempotencyKey) }
         override fun clearExecutionStarted(idempotencyKey: String) { inProgress.remove(idempotencyKey) }
+        val remoteClaims = mutableSetOf<String>()
+        override fun isClaimedByAnotherDevice(taskId: String) = taskId in remoteClaims
+        override fun recordClaimedByAnotherDevice(taskId: String) { remoteClaims.add(taskId) }
         val approvedReruns = mutableSetOf<String>()
         private fun approvalKey(idempotencyKey: String, taskId: String) = "$idempotencyKey|$taskId"
         override fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String) = approvalKey(idempotencyKey, taskId) in approvedReruns
@@ -334,6 +337,7 @@ class PeeLinkGitHubQueueClientTest {
         )
         assertFalse(ledger.isClaimed("idem-00000001"))
         assertFalse(ledger.isCompleted("idem-00000001"))
+        assertTrue(ledger.isClaimedByAnotherDevice("task-00000001"))
     }
 
     @Test
