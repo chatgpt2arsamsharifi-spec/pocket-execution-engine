@@ -405,10 +405,21 @@ class PeeLinkQueueWorker(
             val dependencyResults = dependencyIds.associateWith { dependencyId ->
                 queue.readResult(dependencyId)
             }
+            val cyclicTaskIds = PeeLinkDependencyResolver.findCyclicTaskIds(allDiscoveredTasks)
             val dependencyReports = dueCandidates.associate { task ->
-                task.taskId to PeeLinkDependencyResolver.resolve(task) { dependencyId ->
+                val report = PeeLinkDependencyResolver.resolve(task) { dependencyId ->
                     dependencyResults[dependencyId]
                 }
+                val cycleDependencies = (0 until task.dependsOn.length())
+                    .map { index -> task.dependsOn.getString(index) }
+                    .filter { it in cyclicTaskIds }
+                task.taskId to if (task.taskId in cyclicTaskIds) {
+                    report.copy(
+                        state = PeeLinkDependencyState.BLOCKED,
+                        blockedBy = cycleDependencies,
+                        blockedReason = "dependency_cycle"
+                    )
+                } else report
             }
             dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
                 .forEach { task ->
@@ -484,9 +495,16 @@ class PeeLinkQueueWorker(
                             dependencyReport.blockedBy.forEach { dependencyId ->
                                 put(
                                     JSONObject()
-                                        .put("type", "dependency_not_completed")
+                                        .put("type", dependencyReport.blockedReason ?: "dependency_not_completed")
                                         .put("dependency_task_id", dependencyId)
-                                        .put("message", "A required Task ended without completing successfully")
+                                        .put(
+                                            "message",
+                                            if (dependencyReport.blockedReason == "dependency_cycle") {
+                                                "Task dependency graph contains a cycle; no code was executed"
+                                            } else {
+                                                "A required Task ended without completing successfully"
+                                            }
+                                        )
                                 )
                             }
                         },
@@ -500,7 +518,11 @@ class PeeLinkQueueWorker(
                     activity.record(
                         task.taskId,
                         "failed",
-                        "Task blocked because a required dependency did not complete"
+                        if (dependencyReport.blockedReason == "dependency_cycle") {
+                            "Task rejected because its dependency graph contains a cycle"
+                        } else {
+                            "Task blocked because a required dependency did not complete"
+                        }
                     )
                     continue
                 }
