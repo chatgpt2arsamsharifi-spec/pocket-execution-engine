@@ -61,7 +61,7 @@ class PeeLinkTaskSchedulerTest {
         val ordered = PeeLinkTaskScheduler.orderEligible(
             listOf(scheduled, dependent, ready),
             now
-        ) { dependencyId -> dependencyId == "task-parent-0001" && false }
+        ) { false }
         assertEquals(listOf("task-ready-0001"), ordered.map { it.taskId })
     }
 

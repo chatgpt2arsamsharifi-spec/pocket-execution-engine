@@ -70,6 +70,17 @@ class PeeLinkProtocolTest {
         }
     }
 
+
+    @Test
+    fun rejectsNotBeforeOutsideTaskValidityWindow() {
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkTask.fromJson(taskJson().put("not_before", "2026-12-10T09:00:00Z"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkTask.fromJson(taskJson().put("not_before", "2026-12-10T11:00:00Z"))
+        }
+    }
+
     @Test
     fun rejectsUnknownProtocolVersion() {
         val json = taskJson().put("protocol_version", "2.0")

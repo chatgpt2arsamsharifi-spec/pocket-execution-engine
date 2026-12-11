@@ -52,6 +52,9 @@ data class PeeLinkTask(
         require(executionSteps.length() <= MAX_STEPS) { "Too many execution_steps" }
         require(requestedTests.length() <= MAX_TESTS) { "Too many requested_tests" }
         require(priority in 0..100) { "priority must be between 0 and 100" }
+        require(notBefore == null || (!notBefore.isBefore(createdAt) && expiresAt.isAfter(notBefore))) {
+            "not_before must be within the Task validity window"
+        }
         require(dependsOn.length() <= MAX_DEPENDENCIES) { "Too many task dependencies" }
         val dependencyIds = (0 until dependsOn.length()).map { index ->
             val dependencyId = dependsOn.optString(index)
