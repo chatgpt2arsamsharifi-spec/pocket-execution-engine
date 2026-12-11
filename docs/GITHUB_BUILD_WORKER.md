@@ -70,3 +70,25 @@ Both Task and Result carry `protocol_version: "1.0"`. Tasks include identity/ide
 The Kotlin parser rejects unsupported protocol versions, malformed identifiers and operation names, invalid time windows, excessive step/test counts, invalid lifecycle timestamps, and completed results without a completion timestamp. Parsing is not authorization: the future Bridge must separately enforce expiry, idempotency, workspace boundaries, permission grants, file hashes/sizes, and approval requirements before any operation is dispatched.
 
 This commit establishes the wire contract only. It does not yet poll GitHub inboxes, claim tasks, execute Task steps, or publish Results. Those are subsequent Bridge phases. The protocol is designed to represent Python and Kotlin/Android work without treating either language as a special transport.
+
+
+## PEE Link GitHub queue worker (first executable slice)
+
+The Android app now includes a WorkManager-backed queue consumer:
+
+- It polls the selected repository and branch under `bridge/v1/inbox/`.
+- Periodic background polling uses Android WorkManager's minimum interval of 15 minutes and requires network connectivity. Android battery policy can delay execution further; this is not instant delivery.
+- A manual "Check now" action schedules a one-time check.
+- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to remote Python execution.
+- Disconnecting GitHub or disabling the remote-execution permission cancels scheduled queue work.
+- Only `operation_type: "run_python"` is currently supported. The Task must also request `permission_manifest.allow_python_execution: true`, target the default PEE workspace, contain no requested test suite, and provide 1-10 execution steps.
+- Each step has the shape `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step.
+- The worker executes through the existing embedded Python runtime and returns structured stdout, stderr, exit code, and error information.
+- The worker claims tasks using a create-only claim marker, caches completed results locally before upload, and retries result publication without re-running code when a cached result is available.
+- One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
+
+**Execution security boundary:** Python execution is not an OS sandbox. Remote Python code runs with the PEE application's Android permissions and may access the app-private workspace and any capabilities available to the app, including network access. The feature is off by default and must only be enabled for a repository and task author the device owner trusts. The permission manifest is an additional per-task gate, not a substitute for the device-level opt-in.
+
+**Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
+
+The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, artifact uploads, ETag polling, pagination beyond GitHub's contents response, or physical-device validation. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
