@@ -136,6 +136,7 @@ class PeeExecutorService : Service() {
     }
 
     companion object {
+        private const val TAG = "PeeExecutorService"
         const val MSG_EXECUTE = 1
         const val MSG_STARTED = 2
         const val MSG_RESULT = 3
