@@ -165,6 +165,9 @@ Dependency Tasks are gated on a completed Result, not merely on a claim or runni
 
 ## Adaptive queue wake-ups and fairness
 
+When a prerequisite completes during a poll, the worker detects whether any previously waiting Task depends on it and schedules a short continuation. The next worker re-reads GitHub Results and re-evaluates the dependency chain, avoiding the ordinary 15-minute periodic-poll delay. This is a separate WorkManager cycle, not an inline recursive execution; Android may still delay it due to battery and scheduler policy.
+
+
 A poll processes at most three Tasks claimed by this device, then schedules a short continuation when more eligible work remains. Tasks already completed locally do not consume that execution allowance. When a claim belongs to another device, the local ledger remembers that ownership and skips the Task on later polls, preventing remote claims from starving local work. Queue scans therefore continue past completed or remotely claimed entries until the local execution allowance is reached.
 
 The queue computes the earliest future wake-up across Task `not_before` timestamps and durable retry timestamps. A single persisted wake-up is maintained; a newly discovered earlier deadline replaces a later one, while a later deadline never postpones an earlier wake. Timestamp-specific WorkManager names allow a running wake worker to schedule its successor without replacing itself. Wake-ups remain subject to Android scheduling, network constraints, Doze, and battery policy, so they are not guaranteed exact-time alarms. Emergency Stop clears the persisted wake and cancels tagged queue work.

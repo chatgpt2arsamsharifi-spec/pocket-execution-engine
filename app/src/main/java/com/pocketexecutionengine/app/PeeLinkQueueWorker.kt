@@ -299,6 +299,7 @@ class PeeLinkQueueWorker(
             ) { true }
             var claimedForCycle = 0
             var continuationNeeded = false
+            val completedTaskIdsThisCycle = mutableSetOf<String>()
             for (task in tasks) {
                 if (claimedForCycle >= MAX_TASKS_PER_CYCLE) {
                     continuationNeeded = true
@@ -586,13 +587,22 @@ class PeeLinkQueueWorker(
                     ledger.cacheResult(task.idempotencyKey, it)
                 }
                 queue.publishResult(result, task.idempotencyKey)
+                if (result.status == PeeLinkStatus.COMPLETED) {
+                    completedTaskIdsThisCycle += task.taskId
+                }
                 activity.record(
                     task.taskId,
                     if (result.status == PeeLinkStatus.COMPLETED) "completed" else "failed",
                     if (result.status == PeeLinkStatus.COMPLETED) "Task finished successfully" else "Task finished with an execution error"
                 )
             }
-            if (continuationNeeded && !isStopped && prefs.getBoolean("enabled", false)) {
+            val dependencyChainContinuationNeeded = PeeLinkTaskScheduler.hasNewlySatisfiedDependencies(
+                dependencyReports.values,
+                completedTaskIdsThisCycle
+            )
+            if ((continuationNeeded || dependencyChainContinuationNeeded) &&
+                !isStopped && prefs.getBoolean("enabled", false)
+            ) {
                 PeeLinkQueueScheduler.scheduleContinuation(applicationContext)
             }
             val latestRetryWakeTimes = discoveredTasks.mapNotNull { task ->

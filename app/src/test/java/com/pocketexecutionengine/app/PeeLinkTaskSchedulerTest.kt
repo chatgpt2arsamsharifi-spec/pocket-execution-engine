@@ -57,6 +57,31 @@ class PeeLinkTaskSchedulerTest {
     }
 
     @Test
+    fun detectsWhenCompletionCanReleaseWaitingDependent() {
+        val waiting = PeeLinkDependencyReport(
+            state = PeeLinkDependencyState.WAITING,
+            waitingFor = listOf("task-parent-0001", "task-parent-0002"),
+            blockedBy = emptyList()
+        )
+        assertTrue(
+            PeeLinkTaskScheduler.hasNewlySatisfiedDependencies(
+                listOf(waiting), setOf("task-parent-0002")
+            )
+        )
+        assertTrue(
+            !PeeLinkTaskScheduler.hasNewlySatisfiedDependencies(
+                listOf(waiting), setOf("task-unrelated-0001")
+            )
+        )
+        assertTrue(
+            !PeeLinkTaskScheduler.hasNewlySatisfiedDependencies(
+                listOf(waiting.copy(state = PeeLinkDependencyState.BLOCKED)),
+                setOf("task-parent-0001")
+            )
+        )
+    }
+
+    @Test
     fun ordersByPriorityThenCreationTimeThenTaskId() {
         val tasks = listOf(
             task("task-low-0001", priority = 10),

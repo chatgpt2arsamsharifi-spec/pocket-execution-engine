@@ -16,6 +16,15 @@ object PeeLinkTaskScheduler {
             tasks.mapNotNull { retryAtByTaskId[it.taskId]?.takeIf { at -> at.isAfter(now) } }
         ).minOrNull()
 
+    /** True when a Task completed in this cycle can release a previously waiting dependent. */
+    fun hasNewlySatisfiedDependencies(
+        waitingReports: Collection<PeeLinkDependencyReport>,
+        completedTaskIds: Set<String>
+    ): Boolean = completedTaskIds.isNotEmpty() && waitingReports.any { report ->
+        report.state == PeeLinkDependencyState.WAITING &&
+            report.waitingFor.any { dependencyId -> dependencyId in completedTaskIds }
+    }
+
     fun orderEligible(
         tasks: List<PeeLinkTask>,
         now: Instant,
