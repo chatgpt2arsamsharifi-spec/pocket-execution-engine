@@ -42,7 +42,16 @@ object PeeLinkRemoteClaimRecovery {
             PeeLinkStatus.NEEDS_APPROVAL -> return PeeLinkRemoteClaimResolution(
                 "needs_approval", "Remote execution was interrupted and requires owner approval", false
             )
-            PeeLinkStatus.QUEUED, PeeLinkStatus.CLAIMED, PeeLinkStatus.RUNNING -> Unit
+            PeeLinkStatus.QUEUED, PeeLinkStatus.CLAIMED, PeeLinkStatus.RUNNING -> {
+                // A live remote Result is stronger evidence than the age of its
+                // original claim marker, which is not a renewable lease.
+                val detail = when (result.status) {
+                    PeeLinkStatus.RUNNING -> "Remote device reports that execution is running"
+                    PeeLinkStatus.CLAIMED -> "Remote device reports that the Task is claimed"
+                    else -> "Remote device reports that the Task is queued"
+                }
+                return PeeLinkRemoteClaimResolution("remote_claimed", detail, false)
+            }
             null -> Unit
         }
         if (claim?.isStale(now) == true) {
@@ -52,12 +61,10 @@ object PeeLinkRemoteClaimRecovery {
                 false
             )
         }
-        val detail = when {
-            result?.status == PeeLinkStatus.RUNNING -> "Remote device reports that execution is running"
-            result?.status == PeeLinkStatus.CLAIMED -> "Remote device reports that the Task is claimed"
-            result?.status == PeeLinkStatus.QUEUED -> "Remote device reports that the Task is queued"
-            claim != null -> "Claimed by ${claim.claimedBy}; no terminal Result is available"
-            else -> "Claim exists but its owner or timestamp could not be read"
+        val detail = if (claim != null) {
+            "Claimed by ${claim.claimedBy}; no terminal Result is available"
+        } else {
+            "Claim exists but its owner or timestamp could not be read"
         }
         return PeeLinkRemoteClaimResolution("remote_claimed", detail, false)
     }
