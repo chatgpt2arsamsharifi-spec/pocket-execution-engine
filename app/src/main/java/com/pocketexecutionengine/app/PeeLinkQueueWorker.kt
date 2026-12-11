@@ -405,7 +405,9 @@ class PeeLinkQueueWorker(
             val dependencyResults = dependencyIds.associateWith { dependencyId ->
                 queue.readResult(dependencyId)
             }
-            val cyclicTaskIds = PeeLinkDependencyResolver.findCyclicTaskIds(allDiscoveredTasks)
+            // Build the graph from every valid inbox Task, not only currently enabled
+            // operations, so a device permission wait cannot hide a cycle.
+            val cyclicTaskIds = PeeLinkDependencyResolver.findCyclicTaskIds(inboxTasks)
             val dependencyReports = dueCandidates.associate { task ->
                 val report = PeeLinkDependencyResolver.resolve(task) { dependencyId ->
                     dependencyResults[dependencyId]
