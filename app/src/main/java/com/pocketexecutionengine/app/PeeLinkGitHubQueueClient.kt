@@ -288,6 +288,26 @@ class SharedPreferencesPeeLinkTaskLedger(
         }
     }
 
+    @Synchronized
+    override fun retryAt(idempotencyKey: String): Instant? =
+        preferences.getString("retry_at_" + idempotencyKey, null)?.let {
+            try { Instant.parse(it) } catch (_: Exception) { null }
+        }
+
+    @Synchronized
+    override fun setRetryAt(idempotencyKey: String, instant: Instant) {
+        check(preferences.edit().putString("retry_at_" + idempotencyKey, instant.toString()).commit()) {
+            "Could not persist PEE Link retry timestamp"
+        }
+    }
+
+    @Synchronized
+    override fun clearRetryAt(idempotencyKey: String) {
+        check(preferences.edit().remove("retry_at_" + idempotencyKey).commit()) {
+            "Could not clear PEE Link retry timestamp"
+        }
+    }
+
     private fun resultStorageKey(value: String): String = "result_" + value
 
     private fun storageKey(value: String): String = "processed_" + value
