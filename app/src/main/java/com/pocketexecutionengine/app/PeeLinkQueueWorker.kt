@@ -173,6 +173,33 @@ class PeeLinkQueueWorker(
                 }
 
                 var cached = ledger.cachedResult(task.idempotencyKey)
+                if (cached == null && ledger.isExecutionInProgress(task.idempotencyKey)) {
+                    // The process died after recording execution start but before
+                    // persisting its outcome. Never blindly replay unknown side effects.
+                    val uncertain = PeeLinkResult(
+                        taskId = task.taskId,
+                        status = PeeLinkStatus.NEEDS_APPROVAL,
+                        startedAt = null,
+                        completedAt = Instant.now(),
+                        executionDurationMs = null,
+                        exitCode = null,
+                        structuredLogs = JSONArray(),
+                        errors = JSONArray().put(
+                            JSONObject()
+                                .put("type", "interrupted_execution")
+                                .put("message", "The app stopped before the execution result was saved. Review workspace changes before authorizing a rerun.")
+                        ),
+                        testResults = JSONArray(),
+                        changedFiles = JSONArray(),
+                        artifactManifest = JSONArray(),
+                        retryable = false
+                    )
+                    ledger.cacheResult(task.idempotencyKey, uncertain)
+                    ledger.clearExecutionStarted(task.idempotencyKey)
+                    queue.publishResult(uncertain)
+                    activity.record(task.taskId, "needs_approval", "Interrupted execution requires review; automatic replay blocked")
+                    continue
+                }
                 if (cached?.status == PeeLinkStatus.FAILED && cached.retryable) {
                     val decision = PeeLinkRetryPolicy.decide(
                         task.retryPolicy,
@@ -200,6 +227,7 @@ class PeeLinkQueueWorker(
                 }
                 val executionResult = cached ?: run {
                     ledger.recordExecutionAttempt(task.idempotencyKey)
+                    ledger.markExecutionStarted(task.idempotencyKey)
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Executing approved Python task locally")
@@ -222,6 +250,7 @@ class PeeLinkQueueWorker(
                     executeTask(task) { queue.isCancellationRequested(task.taskId) }.also {
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
+                        ledger.clearExecutionStarted(task.idempotencyKey)
                     }
                 }
                 if (executionResult.status == PeeLinkStatus.CANCELLED) {
