@@ -874,4 +874,97 @@ class PeeLinkGitHubQueueClientTest {
             assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
         }
     }
+
+    @Test
+    fun globalIdempotencyClaimPreventsDifferentTaskIdsFromClaimingSameOperation() {
+        val first = task(id = "task-00000001", key = "idem-shared-001")
+        val second = task(id = "task-00000002", key = "idem-shared-001")
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> {
+                    val stored = remoteFiles[relativePath]
+                    if (stored == null) GitHubHttpResponse(404, "not found")
+                    else contentResponse(stored.first, stored.second)
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath in remoteFiles) {
+                        GitHubHttpResponse(422, "already exists")
+                    } else {
+                        remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                        GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val firstClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val secondClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertEquals(PeeLinkClaimOutcome.CLAIMED, firstClient.claimTask(first, "device-00000001"))
+        assertEquals(
+            PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT,
+            secondClient.claimTask(second, "device-00000002")
+        )
+        assertTrue("bridge/v1/claimed/idempotency/idem-shared-001.json" in remoteFiles)
+        assertTrue("bridge/v1/claimed/task-00000001.json" in remoteFiles)
+        assertFalse("bridge/v1/claimed/task-00000002.json" in remoteFiles)
+    }
+
+    @Test
+    fun sameDeviceCanResumeAfterGlobalMarkerWasCreatedButTaskMarkerWasNot() {
+        val expected = task()
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        var failTaskMarkerOnce = true
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> {
+                    val stored = remoteFiles[relativePath]
+                    if (stored == null) GitHubHttpResponse(404, "not found")
+                    else contentResponse(stored.first, stored.second)
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath in remoteFiles) {
+                        GitHubHttpResponse(422, "already exists")
+                    } else if (relativePath.endsWith("/${expected.taskId}.json") && failTaskMarkerOnce) {
+                        failTaskMarkerOnce = false
+                        GitHubHttpResponse(503, "temporary failure")
+                    } else {
+                        remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                        GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertThrows(GitHubApiException::class.java) {
+            client.claimTask(expected, "device-00000001")
+        }
+        assertEquals(
+            PeeLinkClaimOutcome.CLAIMED,
+            client.claimTask(expected, "device-00000001")
+        )
+    }
+
+
 }

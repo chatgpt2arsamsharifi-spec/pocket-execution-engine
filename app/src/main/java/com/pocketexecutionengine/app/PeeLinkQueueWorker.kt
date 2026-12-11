@@ -414,6 +414,14 @@ class PeeLinkQueueWorker(
                         recordRemoteClaimStatus(task)
                         continue
                     }
+                    PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT -> {
+                        activity.record(
+                            task.taskId,
+                            "failed",
+                            "Task rejected: its idempotency key is already reserved by a different Task ID"
+                        )
+                        continue
+                    }
                     PeeLinkClaimOutcome.ALREADY_PROCESSED -> {
                         activity.record(task.taskId, "completed", "Idempotency key already completed on this device")
                         continue

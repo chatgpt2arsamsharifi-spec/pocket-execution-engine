@@ -10,6 +10,7 @@ enum class PeeLinkClaimOutcome {
     CLAIMED,
     ALREADY_CLAIMED_BY_THIS_DEVICE,
     CLAIMED_BY_ANOTHER_DEVICE,
+    IDEMPOTENCY_KEY_CONFLICT,
     ALREADY_PROCESSED
 }
 
@@ -193,16 +194,47 @@ class PeeLinkGitHubQueueClient(
         require(task.expiresAt.isAfter(clock())) { "Task has expired" }
         if (ledger.isCompleted(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
 
+        // The global idempotency marker serializes different Task IDs that
+        // represent the same logical operation. Contents create-only writes
+        // provide the atomic winner; the Task-scoped marker remains as a
+        // backwards-compatible audit record.
+        val idempotencyPath = "bridge/v1/claimed/idempotency/${task.idempotencyKey}.json"
+        val envelope = claimEnvelope(task, deviceId)
+        val globalResponse = putFile(
+            idempotencyPath,
+            envelope.toString(),
+            null,
+            "PEE Link: reserve idempotency key ${task.idempotencyKey}"
+        )
+        when (globalResponse.statusCode) {
+            201 -> Unit
+            409, 422 -> {
+                val existing = readFile(idempotencyPath)
+                    ?: throw GitHubApiException(422, "Idempotency claim exists but could not be read")
+                val inspection = parseClaimInspection(
+                    task.taskId,
+                    JSONObject(decodeContent(existing)),
+                    task.idempotencyKey,
+                    allowDifferentTaskId = true
+                )
+                if (inspection.taskId != task.taskId) {
+                    return PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT
+                }
+                if (inspection.claimedBy != deviceId) {
+                    ledger.recordClaimedByAnotherDevice(task.taskId)
+                    return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
+                }
+            }
+            else -> throw GitHubApiException(globalResponse.statusCode, globalResponse.body)
+        }
+
         val claimPath = "bridge/v1/claimed/${task.taskId}.json"
-        val envelope = JSONObject()
-            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
-            .put("task_id", task.taskId)
-            .put("idempotency_key", task.idempotencyKey)
-            .put("claimed_by", deviceId)
-            .put("claimed_at", clock().toString())
-            .put("task", task.toJson())
-        val response = putFile(claimPath, envelope.toString(), null,
-            "PEE Link: claim ${task.taskId}")
+        val response = putFile(
+            claimPath,
+            envelope.toString(),
+            null,
+            "PEE Link: claim ${task.taskId}"
+        )
         if (response.statusCode == 201) {
             ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.CLAIMED
@@ -213,8 +245,11 @@ class PeeLinkGitHubQueueClient(
 
         val existing = readFile(claimPath)
             ?: throw GitHubApiException(422, "Claim already exists but could not be read")
-        val existingEnvelope = JSONObject(decodeContent(existing))
-        val inspection = parseClaimInspection(task.taskId, existingEnvelope, task.idempotencyKey)
+        val inspection = parseClaimInspection(
+            task.taskId,
+            JSONObject(decodeContent(existing)),
+            task.idempotencyKey
+        )
         if (inspection.claimedBy == deviceId) {
             ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
@@ -222,6 +257,15 @@ class PeeLinkGitHubQueueClient(
         ledger.recordClaimedByAnotherDevice(task.taskId)
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
     }
+
+    private fun claimEnvelope(task: PeeLinkTask, deviceId: String): JSONObject =
+        JSONObject()
+            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
+            .put("task_id", task.taskId)
+            .put("idempotency_key", task.idempotencyKey)
+            .put("claimed_by", deviceId)
+            .put("claimed_at", clock().toString())
+            .put("task", task.toJson())
 
     /**
      * Reads claim ownership and timestamp for diagnostics. A stale claim is
@@ -237,12 +281,17 @@ class PeeLinkGitHubQueueClient(
     private fun parseClaimInspection(
         taskId: String,
         envelope: JSONObject,
-        expectedIdempotencyKey: String?
+        expectedIdempotencyKey: String?,
+        allowDifferentTaskId: Boolean = false
     ): PeeLinkClaimInspection {
         require(envelope.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
             "Unsupported PEE Link claim protocol version"
         }
-        require(envelope.optString("task_id") == taskId) {
+        val embeddedTaskId = envelope.optString("task_id")
+        require(embeddedTaskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Claim Task ID is missing or malformed"
+        }
+        require(allowDifferentTaskId || embeddedTaskId == taskId) {
             "Claim Task ID does not match its repository path"
         }
         val idempotencyKey = envelope.optString("idempotency_key")
@@ -262,7 +311,7 @@ class PeeLinkGitHubQueueClient(
         require(!claimedAt.isAfter(clock().plusSeconds(5 * 60L))) {
             "Claim timestamp is too far in the future"
         }
-        return PeeLinkClaimInspection(taskId, owner, claimedAt)
+        return PeeLinkClaimInspection(embeddedTaskId, owner, claimedAt)
     }
 
     /** Reads an explicit owner-issued cancellation marker. */
