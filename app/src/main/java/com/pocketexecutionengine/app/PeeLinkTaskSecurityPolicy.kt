@@ -30,13 +30,29 @@ object PeeLinkTaskSecurityPolicy {
         if (!ALLOWED_PERMISSION_KEYS.containsAll(permissionKeys)) {
             return "Task contains an unsupported permission flag"
         }
-        if (!task.permissionManifest.optBoolean("allow_python_execution", false)) {
-            return "Python execution permission was not granted by the Task"
+        if (task.permissionManifest.opt("allow_python_execution") != true) {
+            return "Python execution permission was not explicitly granted as a boolean"
+        }
+        val artifactPermission = task.permissionManifest.opt("allow_artifact_upload")
+        if (artifactPermission != null && artifactPermission !is Boolean) {
+            return "Artifact upload permission must be a boolean"
         }
         if (task.projectReference.optString("workspace", "default") != "default") {
             return "Task targets an unsupported workspace"
         }
         if (task.requestedTests.length() != 0) return "Requested test suites are not supported"
+        val outputPaths = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
+        if (outputPaths.length() > MAX_OUTPUT_PATHS) return "Task requests too many output paths"
+        val normalizedOutputPaths = mutableSetOf<String>()
+        for (index in 0 until outputPaths.length()) {
+            val path = outputPaths.optString(index)
+            try {
+                WorkspaceSnapshot.validateRelativePath(path)
+            } catch (_: IllegalArgumentException) {
+                return "Task contains an unsafe output path"
+            }
+            if (!normalizedOutputPaths.add(path)) return "Task contains duplicate output paths"
+        }
         if (task.executionSteps.length() !in 1..MAX_STEPS) {
             return "Task must contain between 1 and $MAX_STEPS execution steps"
         }
@@ -59,4 +75,5 @@ object PeeLinkTaskSecurityPolicy {
 
     private const val MAX_STEPS = 10
     private const val MAX_SOURCE_BYTES = 128 * 1024
+    private const val MAX_OUTPUT_PATHS = 20
 }
