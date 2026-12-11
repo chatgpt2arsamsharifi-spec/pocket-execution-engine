@@ -245,17 +245,10 @@ class PeeLinkQueueWorker(
             val allDiscoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId)
-                if (claim?.isStale(now) == true) {
-                    activity.record(
-                        task.taskId,
-                        "stale_claim_review",
-                        "Claim by ${claim.claimedBy} is at least ${PeeLinkClaimInspection.STALE_AFTER.toMinutes()} minutes old; no automatic takeover was attempted"
-                    )
-                } else {
-                    val detail = claim?.let { "Claimed by ${it.claimedBy}" }
-                        ?: "Claimed by another PEE device; claim timestamp unavailable"
-                    activity.record(task.taskId, "remote_claimed", detail)
-                }
+                val remoteResult = queue.readResult(task.taskId)
+                val resolution = PeeLinkRemoteClaimRecovery.resolve(claim, remoteResult, now)
+                if (resolution.markProcessed) ledger.recordCompleted(task.idempotencyKey)
+                activity.record(task.taskId, resolution.activityStatus, resolution.detail)
             }
             allDiscoveredTasks.filter { ledger.isClaimedByAnotherDevice(it.taskId) }
                 .forEach(recordRemoteClaimStatus)

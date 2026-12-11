@@ -83,9 +83,13 @@ The PEE Link panel exposes an explicit **Emergency stop** action. It first persi
 ## Remote claim age detection and conservative recovery
 
 When another device owns a Task claim, PEE now reads the claim envelope's
-owner and `claimed_at` timestamp. A claim at least 12 minutes old is surfaced
+owner and `claimed_at` timestamp. A claim at least 12 minutes old with no terminal Result is surfaced
 as `stale_claim_review` in the local activity journal; younger claims remain
-`remote_claimed`. Missing, malformed, or future timestamps are treated as
+`remote_claimed`. On each poll, PEE also reads the remote Result and reconciles
+completed, terminally failed, cancelled, retryable-failed, running, and
+`needs_approval` states into the local activity journal. Terminal Results mark
+the local idempotency ledger processed, so completed remote work is not
+repeated locally. Missing, malformed, or future timestamps are treated as
 unknown/fresh, never stale.
 
 This is deliberately detection-only. PEE does **not** delete or overwrite an
@@ -95,7 +99,9 @@ in this implementation; they are not renewable leases with a robust
 compare-and-swap takeover protocol. A remote device may still be executing,
 offline, or have completed side effects before losing connectivity. Automatic
 takeover could therefore duplicate execution. The owner must inspect the
-remote device/workspace and published Result before any manual recovery.
+remote device/workspace and published Result before any manual recovery. A
+retryable remote failure remains pending for the remote device's retry policy;
+`needs_approval` remains unresolved and is never marked completed.
 
 ## Fair queue scheduling and priority aging
 
