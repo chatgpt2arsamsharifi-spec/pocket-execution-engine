@@ -195,9 +195,12 @@ A Task can be cancelled by publishing a control document at
 
 The device validates the protocol version and Task ID against the path. It
 checks for cancellation between Python execution steps and immediately after
-each step. A marker cannot forcibly interrupt arbitrary Python currently
-blocked inside one step. A cancelled Task is published with status `cancelled`,
-is not retried, and its requested artifacts are not uploaded.
+each step. Remote marker polling alone does not interrupt a step already in
+progress. The device's local Emergency Stop additionally cancels tagged
+WorkManager jobs and propagates coroutine cancellation to the dedicated
+executor process, which attempts to terminate an active Python run. A cancelled
+Task is published with status `cancelled`, is not retried, and its requested
+artifacts are not uploaded.
 
 
 ## Crash-safe execution journal
@@ -205,6 +208,25 @@ is not retried, and its requested artifacts are not uploaded.
 Before invoking local Python, the device synchronously persists an execution-started marker keyed by the Task idempotency key. After the structured execution result is durably cached, it clears that marker. If the app restarts and finds a marker without a cached result, the previous execution outcome is ambiguous: PEE publishes `needs_approval` and refuses automatic replay. This avoids silently repeating potentially non-idempotent side effects after a crash.
 
 This is intentionally conservative. It cannot reconstruct output lost in a crash between Python side effects and result persistence. The user must inspect workspace changes before explicitly authorizing another attempt. The guarantee remains at-least-once for the narrow crash window before the journal/result boundary, not exactly-once execution.
+
+
+## Explicit one-time rerun approval
+
+A Task in `needs_approval` is never replayed merely because it remains in the inbox. After reviewing the workspace and any external side effects, the user can choose **Approve one-time rerun** in the Result panel. PEE writes a control marker at `bridge/v1/control/{task_id}.json`:
+
+```json
+{
+  "protocol_version": "1.0",
+  "task_id": "task-00000001",
+  "action": "approve_rerun",
+  "approval_id": "a-unique-random-id",
+  "approved_at": "2026-12-11T12:00:00Z"
+}
+```
+
+Before clearing the cached ambiguous Result or starting Python, the worker replaces this marker with `action: approval_consumed` using the current Git blob SHA. A stale, already-consumed, malformed, or conflicting approval cannot authorize execution. A consumed marker can be replaced only by a fresh user approval, so a later crash requires another explicit decision. If the approval is consumed but the app stops before execution safely starts, the owner may need to approve again; this conservative failure mode prefers a lost attempt over an unapproved replay. The approval is a GitHub-authorized write action on the selected repository branch, not cryptographic proof of a named human identity.
+
+The approval does not roll back prior side effects or guarantee that rerunning is safe. Review changed workspace files and external systems first. The same Task is still subject to the normal execution security policy, permission grants, deadlines, and retry rules.
 
 
 ## Execution security policy
