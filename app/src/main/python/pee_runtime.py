@@ -16,6 +16,36 @@ _lock = threading.RLock()
 _namespace = {"__name__": "__main__", "__builtins__": __builtins__}
 _workspace = None
 _MAX_FILE_BYTES = 2 * 1024 * 1024
+_MAX_TASK_OUTPUT_CHARS = 64 * 1024
+
+
+class _BoundedStringIO(StringIO):
+    """String buffer that caps captured task output to avoid unbounded growth."""
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self._limit = limit
+        self.truncated = False
+
+    def write(self, value: str) -> int:
+        if not isinstance(value, str):
+            value = str(value)
+        remaining = self._limit - self.tell()
+        if remaining <= 0:
+            self.truncated = self.truncated or bool(value)
+            return len(value)
+        accepted = value[:remaining]
+        super().write(accepted)
+        if len(accepted) < len(value):
+            self.truncated = True
+        return len(value)
+
+    def captured(self) -> str:
+        value = self.getvalue()
+        if self.truncated:
+            marker = "\\n[PEE output truncated at 64 KiB]"
+            value = value[:max(0, self._limit - len(marker))] + marker
+        return value
 
 
 def configure_workspace(path: str) -> str:
@@ -100,7 +130,7 @@ def run_code(source: str) -> str:
 
 def run_task(source: str) -> str:
     """Execute one Bridge task and return a structured JSON envelope."""
-    stdout, stderr = StringIO(), StringIO()
+    stdout, stderr = _BoundedStringIO(_MAX_TASK_OUTPUT_CHARS), _BoundedStringIO(_MAX_TASK_OUTPUT_CHARS)
     error = None
     exit_code = 0
     with _lock:
@@ -118,7 +148,8 @@ def run_task(source: str) -> str:
             traceback.print_exc(file=stderr)
     return json.dumps({
         "exit_code": exit_code,
-        "stdout": stdout.getvalue(),
-        "stderr": stderr.getvalue(),
+        "stdout": stdout.captured(),
+        "stderr": stderr.captured(),
+        "output_truncated": stdout.truncated or stderr.truncated,
         "error": error,
     }, ensure_ascii=False)
