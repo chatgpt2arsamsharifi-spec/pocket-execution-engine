@@ -200,6 +200,25 @@ class PeeLinkWorkspaceOperationExecutorTest {
         assertFalse(File(root, "j.bin").exists())
     }
 
+    @Test fun preservesEarlierSuccessfulWritesWhenLaterOperationFails() {
+        val root = temporary.newFolder("workspace")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray()
+                .put(step("write_file", "first.txt", JSONObject()
+                    .put("content", "persisted").put("overwrite", false)))
+                .put(step("write_file", "second.txt", JSONObject()
+                    .put("content", "rejected").put("overwrite", false)))
+                .put(step("read_file", "../outside.txt")),
+            permissions(read = true, write = true)
+        )
+
+        assertEquals(1, result.exitCode)
+        assertEquals("persisted", File(root, "first.txt").readText())
+        assertFalse(File(root, "second.txt").exists())
+        assertEquals(1, result.structuredLogs.length())
+    }
+
     @Test fun checksCancellationBetweenOperations() {
         val root = temporary.newFolder("workspace")
         File(root, "a.txt").writeText("a")
