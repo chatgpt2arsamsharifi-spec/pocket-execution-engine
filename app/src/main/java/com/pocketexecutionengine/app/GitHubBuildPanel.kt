@@ -505,12 +505,12 @@ fun GitHubBuildPanel(
                         style = MaterialTheme.typography.bodySmall
                     )
                     if (queueActivity.isNotEmpty()) {
-                        Text("Recent queue activity", style = MaterialTheme.typography.labelLarge)
+                        Text("Recent Task lifecycle events", style = MaterialTheme.typography.labelLarge)
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items(queueActivity, key = { it.taskId }) { item ->
+                            items(queueActivity, key = { it.eventId }) { item ->
                                 Card(modifier = Modifier.fillMaxWidth()) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(8.dp),
