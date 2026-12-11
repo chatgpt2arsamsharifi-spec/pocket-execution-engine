@@ -4,6 +4,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
+import java.util.Collections
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PeeLinkGitHubQueueClientTest {
     private class FakeLedger : PeeLinkTaskLedger {
@@ -42,7 +46,7 @@ class PeeLinkGitHubQueueClientTest {
     private class FakeTransport(
         private val handler: (String, String, String?) -> GitHubHttpResponse
     ) : GitHubHttpTransport {
-        val calls = mutableListOf<Triple<String, String, String?>>()
+        val calls = Collections.synchronizedList(mutableListOf<Triple<String, String, String?>>())
         override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
             calls += Triple(method, path, body)
             return handler(method, path, body)
@@ -225,6 +229,44 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun rejectsEveryInboxTaskThatReusesAnIdempotencyKey() {
+        val first = task(id = "task-00000001", key = "idem-shared-001")
+        val second = task(id = "task-00000002", key = "idem-shared-001")
+        val rejected = mutableListOf<String>()
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"bridge","type":"tree","sha":"bridge-tree"}]}""")
+                path.endsWith("/git/trees/bridge-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"v1","type":"tree","sha":"v1-tree"}]}""")
+                path.endsWith("/git/trees/v1-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[{"path":"inbox","type":"tree","sha":"inbox-tree"}]}""")
+                path.endsWith("/git/trees/inbox-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[
+                        {"path":"task-00000001.json","type":"blob","sha":"one"},
+                        {"path":"task-00000002.json","type":"blob","sha":"two"}
+                    ]}""")
+                method == "GET" && path.contains("/inbox/task-00000001.json?") ->
+                    contentResponse(first.toJson().toString())
+                method == "GET" && path.contains("/inbox/task-00000002.json?") ->
+                    contentResponse(second.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now },
+            onInvalidInboxEntry = { rejected += it }
+        )
+
+        assertTrue(client.listInboxTasks().isEmpty())
+        assertEquals(setOf(first.taskId, second.taskId), rejected.toSet())
+    }
+
+    @Test
     fun rejectsTruncatedInboxTreeInsteadOfSilentlyMissingTasks() {
         val transport = FakeTransport { _, path, _ ->
             when {
@@ -355,39 +397,54 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
-    fun createsClaimMarkerAndPersistsIdempotencyKey() {
+    fun createsGlobalAndTaskClaimMarkersAndPersistsIdempotencyKey() {
         val ledger = FakeLedger()
+        val putPaths = mutableListOf<String>()
         val transport = FakeTransport { method, path, body ->
-            assertEquals("PUT", method)
-            assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
-            val request = JSONObject(body!!)
-            assertEquals("PEE Link: claim task-00000001", request.getString("message"))
-            assertEquals("main", request.getString("branch"))
-            val envelopeJson = String(
-                java.util.Base64.getDecoder().decode(request.getString("content")),
-                Charsets.UTF_8
-            )
-            val envelope = JSONObject(envelopeJson)
-            assertEquals("device-0000001", envelope.getString("claimed_by"))
-            assertEquals("task-00000001", envelope.getString("task_id"))
-            assertEquals("idem-00000001", envelope.getString("idempotency_key"))
-            assertEquals("1.0", envelope.getString("protocol_version"))
-            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+            if (method == "GET") {
+                GitHubHttpResponse(404, "not found")
+            } else {
+                assertEquals("PUT", method)
+                putPaths.add(path)
+                val request = JSONObject(body!!)
+                assertEquals("main", request.getString("branch"))
+                val envelopeJson = String(
+                    java.util.Base64.getDecoder().decode(request.getString("content")),
+                    Charsets.UTF_8
+                )
+                val envelope = JSONObject(envelopeJson)
+                assertEquals("device-0000001", envelope.getString("claimed_by"))
+                assertEquals("task-00000001", envelope.getString("task_id"))
+                assertEquals("idem-00000001", envelope.getString("idempotency_key"))
+                assertEquals("1.0", envelope.getString("protocol_version"))
+                if (path.endsWith("/bridge/v1/claimed/idempotency/idem-00000001.json")) {
+                    assertEquals("PEE Link: reserve idempotency key idem-00000001", request.getString("message"))
+                } else {
+                    assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
+                    assertEquals("PEE Link: claim task-00000001", request.getString("message"))
+                }
+                GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+            }
         }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
 
         assertEquals(PeeLinkClaimOutcome.CLAIMED, client.claimTask(task(), "device-0000001"))
         assertTrue(ledger.isClaimed("idem-00000001"))
         assertFalse(ledger.isCompleted("idem-00000001"))
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, putPaths.size)
+        assertTrue(putPaths[0].endsWith("/bridge/v1/claimed/idempotency/idem-00000001.json"))
+        assertTrue(putPaths[1].endsWith("/bridge/v1/claimed/task-00000001.json"))
     }
 
     @Test
     fun recognizesClaimAlreadyOwnedByThisDeviceAfterRestart() {
         val ledger = FakeLedger()
         val envelope = JSONObject()
+            .put("protocol_version", "1.0")
             .put("claimed_by", "device-0000001")
             .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_at", now.toString())
         val transport = FakeTransport { method, path, _ ->
             if (method == "PUT") GitHubHttpResponse(422, "already exists")
             else contentResponse(envelope.toString())
@@ -400,6 +457,27 @@ class PeeLinkGitHubQueueClientTest {
         )
         assertTrue(ledger.isClaimed("idem-00000001"))
         assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+
+    @Test
+    fun rejectsClaimWhoseIdempotencyKeyDoesNotMatchTask() {
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-99999999")
+            .put("claimed_by", "device-0000001")
+            .put("claimed_at", now.toString())
+        val transport = FakeTransport { method, _, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.claimTask(task(), "device-0000001")
+        }
     }
 
     @Test
@@ -415,7 +493,12 @@ class PeeLinkGitHubQueueClientTest {
     @Test
     fun doesNotTakeClaimOwnedByAnotherDevice() {
         val ledger = FakeLedger()
-        val envelope = JSONObject().put("claimed_by", "device-other-001")
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.toString())
         val transport = FakeTransport { method, _, _ ->
             if (method == "PUT") GitHubHttpResponse(422, "already exists")
             else contentResponse(envelope.toString())
@@ -434,7 +517,9 @@ class PeeLinkGitHubQueueClientTest {
     @Test
     fun inspectsOldRemoteClaimAsStaleWithoutTakingItOver() {
         val envelope = JSONObject()
+            .put("protocol_version", "1.0")
             .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
             .put("claimed_by", "device-other-001")
             .put("claimed_at", now.minusSeconds(13 * 60L).toString())
         val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
@@ -447,6 +532,54 @@ class PeeLinkGitHubQueueClientTest {
         assertTrue(claim.isStale(now))
         assertEquals(13L, claim.ageMinutes(now))
         assertEquals(1, transport.calls.size)
+    }
+
+
+    @Test
+    fun rejectsClaimWithUnsupportedProtocolOrMissingIdentityFields() {
+        val invalidEnvelopes = listOf(
+            JSONObject().put("protocol_version", "9.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000002").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "bad")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "bad").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", "not-an-instant")
+        )
+        invalidEnvelopes.forEach { envelope ->
+            val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+            val client = PeeLinkGitHubQueueClient(
+                "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+            )
+            assertThrows(IllegalArgumentException::class.java) {
+                client.inspectClaim("task-00000001")
+            }
+        }
+    }
+
+    @Test
+    fun rejectsClaimTimestampFarInFuture() {
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.plusSeconds(6 * 60L).toString())
+        val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.inspectClaim("task-00000001")
+        }
     }
 
     @Test
@@ -752,9 +885,267 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun inspectsGlobalClaimWhenTaskScopedMarkerIsMissing() {
+        val expected = task()
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", expected.taskId)
+            .put("idempotency_key", expected.idempotencyKey)
+            .put("claimed_by", "device-remote-001")
+            .put("claimed_at", now.minusSeconds(90).toString())
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            when {
+                path.endsWith("/bridge/v1/claimed/${expected.taskId}.json?ref=main") ->
+                    GitHubHttpResponse(404, "missing")
+                path.endsWith("/bridge/v1/claimed/idempotency/${expected.idempotencyKey}.json?ref=main") ->
+                    contentResponse(envelope.toString())
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val inspection = client.inspectClaim(expected.taskId, expected.idempotencyKey)
+
+        assertEquals(expected.taskId, inspection?.taskId)
+        assertEquals("device-remote-001", inspection?.claimedBy)
+        assertEquals(now.minusSeconds(90), inspection?.claimedAt)
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun rejectsGlobalClaimEnvelopeForDifferentTaskDuringInspection() {
+        val expected = task()
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000002")
+            .put("idempotency_key", expected.idempotencyKey)
+            .put("claimed_by", "device-remote-001")
+            .put("claimed_at", now.toString())
+        val transport = FakeTransport { _, path, _ ->
+            when {
+                path.endsWith("/bridge/v1/claimed/${expected.taskId}.json?ref=main") ->
+                    GitHubHttpResponse(404, "missing")
+                path.endsWith("/bridge/v1/claimed/idempotency/${expected.idempotencyKey}.json?ref=main") ->
+                    contentResponse(envelope.toString())
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertThrows(IllegalArgumentException::class.java) {
+            client.inspectClaim(expected.taskId, expected.idempotencyKey)
+        }
+    }
+
+    @Test
+    fun detectsAnotherDeviceFromGlobalClaimBeforeTaskMarkerExists() {
+        val expected = task()
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", expected.taskId)
+            .put("idempotency_key", expected.idempotencyKey)
+            .put("claimed_by", "device-remote-001")
+            .put("claimed_at", now.toString())
+        val remoteFiles = mutableMapOf(
+            "bridge/v1/claimed/idempotency/${expected.idempotencyKey}.json" to
+                (envelope.toString() to "global-sha")
+        )
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> remoteFiles[relativePath]?.let { contentResponse(it.first, it.second) }
+                    ?: GitHubHttpResponse(404, "missing")
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(Base64Wire.decode(payload.getString("content")), Charsets.UTF_8)
+                    if (relativePath in remoteFiles) GitHubHttpResponse(422, "exists")
+                    else {
+                        remoteFiles[relativePath] = content to "task-sha"
+                        GitHubHttpResponse(201, "{}")
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertEquals(
+            PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
+            client.claimTask(expected, "device-local-001")
+        )
+        assertFalse("bridge/v1/claimed/${expected.taskId}.json" in remoteFiles)
+    }
+
+    @Test
     fun base64WireRoundTripsUtf8AndPaddingCases() {
         listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
             assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
         }
     }
+
+    @Test
+    fun concurrentDevicesAtomicallyCompeteForTheSameIdempotencyKey() {
+        val first = task(id = "task-00000001", key = "idem-race-000001")
+        val second = task(id = "task-00000002", key = "idem-race-000001")
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        val globalWriteBarrier = CyclicBarrier(2)
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> synchronized(remoteFiles) {
+                    remoteFiles[relativePath]?.let { contentResponse(it.first, it.second) }
+                        ?: GitHubHttpResponse(404, "not found")
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath == "bridge/v1/claimed/idempotency/idem-race-000001.json") {
+                        globalWriteBarrier.await(5, TimeUnit.SECONDS)
+                    }
+                    synchronized(remoteFiles) {
+                        if (relativePath in remoteFiles) {
+                            GitHubHttpResponse(422, "already exists")
+                        } else {
+                            remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                        }
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val firstClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val secondClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val firstResult = pool.submit<PeeLinkClaimOutcome> {
+                firstClient.claimTask(first, "device-00000001")
+            }
+            val secondResult = pool.submit<PeeLinkClaimOutcome> {
+                secondClient.claimTask(second, "device-00000002")
+            }
+            val outcomes = listOf(
+                firstResult.get(10, TimeUnit.SECONDS),
+                secondResult.get(10, TimeUnit.SECONDS)
+            )
+            assertEquals(1, outcomes.count { it == PeeLinkClaimOutcome.CLAIMED })
+            assertEquals(1, outcomes.count { it == PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT })
+            assertTrue("bridge/v1/claimed/idempotency/idem-race-000001.json" in remoteFiles)
+            val taskMarkers = synchronized(remoteFiles) {
+                remoteFiles.keys.filter {
+                    it.startsWith("bridge/v1/claimed/task-")
+                }
+            }
+            assertEquals(1, taskMarkers.size)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun globalIdempotencyClaimPreventsDifferentTaskIdsFromClaimingSameOperation() {
+        val first = task(id = "task-00000001", key = "idem-shared-001")
+        val second = task(id = "task-00000002", key = "idem-shared-001")
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> {
+                    val stored = remoteFiles[relativePath]
+                    if (stored == null) GitHubHttpResponse(404, "not found")
+                    else contentResponse(stored.first, stored.second)
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath in remoteFiles) {
+                        GitHubHttpResponse(422, "already exists")
+                    } else {
+                        remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                        GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val firstClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        val secondClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertEquals(PeeLinkClaimOutcome.CLAIMED, firstClient.claimTask(first, "device-00000001"))
+        assertEquals(
+            PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT,
+            secondClient.claimTask(second, "device-00000002")
+        )
+        assertTrue("bridge/v1/claimed/idempotency/idem-shared-001.json" in remoteFiles)
+        assertTrue("bridge/v1/claimed/task-00000001.json" in remoteFiles)
+        assertFalse("bridge/v1/claimed/task-00000002.json" in remoteFiles)
+    }
+
+    @Test
+    fun sameDeviceCanResumeAfterGlobalMarkerWasCreatedButTaskMarkerWasNot() {
+        val expected = task()
+        val remoteFiles = mutableMapOf<String, Pair<String, String>>()
+        var failTaskMarkerOnce = true
+        val transport = FakeTransport { method, path, body ->
+            val relativePath = path.substringBefore("?").substringAfter("/contents/")
+            when (method) {
+                "GET" -> {
+                    val stored = remoteFiles[relativePath]
+                    if (stored == null) GitHubHttpResponse(404, "not found")
+                    else contentResponse(stored.first, stored.second)
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    val content = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    if (relativePath in remoteFiles) {
+                        GitHubHttpResponse(422, "already exists")
+                    } else if (relativePath.endsWith("/${expected.taskId}.json") && failTaskMarkerOnce) {
+                        failTaskMarkerOnce = false
+                        GitHubHttpResponse(503, "temporary failure")
+                    } else {
+                        remoteFiles[relativePath] = content to "sha-${remoteFiles.size}"
+                        GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+                    }
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertThrows(GitHubApiException::class.java) {
+            client.claimTask(expected, "device-00000001")
+        }
+        assertEquals(
+            PeeLinkClaimOutcome.CLAIMED,
+            client.claimTask(expected, "device-00000001")
+        )
+    }
+
+
 }

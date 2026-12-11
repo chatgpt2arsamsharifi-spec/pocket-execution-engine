@@ -336,7 +336,7 @@ class PeeLinkQueueWorker(
             val now = Instant.now()
             val allDiscoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
-                val claim = queue.inspectClaim(task.taskId)
+                val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
                 val remoteResult = queue.readResult(task.taskId)
                 val resolution = PeeLinkRemoteClaimRecovery.resolve(claim, remoteResult, now)
                 if (resolution.markProcessed) ledger.recordCompleted(task.idempotencyKey)
@@ -412,6 +412,14 @@ class PeeLinkQueueWorker(
                 when (queue.claimTask(task, deviceId)) {
                     PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE -> {
                         recordRemoteClaimStatus(task)
+                        continue
+                    }
+                    PeeLinkClaimOutcome.IDEMPOTENCY_KEY_CONFLICT -> {
+                        activity.record(
+                            task.taskId,
+                            "failed",
+                            "Task rejected: its idempotency key is already reserved by a different Task ID"
+                        )
                         continue
                     }
                     PeeLinkClaimOutcome.ALREADY_PROCESSED -> {

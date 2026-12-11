@@ -322,3 +322,47 @@ This does not impose a hard memory quota or prevent access to files/network perm
 ## Total Task execution budget
 
 The remote queue worker enforces a seven-minute monotonic-clock budget across the complete Task execution phase, including the initial workspace snapshot and all Python steps. Executor startup/binding and each active Python step are wrapped in the remaining Task budget; each Python step is also capped at 120 seconds. If the overall deadline expires during startup, coroutine cancellation releases the pending service binding. If it expires mid-step, cancellation reaches the executor client, which terminates the dedicated executor process instead of waiting for that step's individual timeout. The total budget is intentionally below WorkManager's ten-minute worker execution limit, leaving time for result finalization and publication. The worker checks cancellation and the deadline again after the final workspace snapshot, so finalization cannot silently turn an over-budget Task into a success. If the total budget is exhausted between steps, during a step, or during workspace finalization, the worker returns a failed Result with exit code 124 and a `task_timeout` error; it does not silently continue with later steps.
+
+
+Claim inspection validates protocol version, Task ID, idempotency key, owner ID, and timestamp before trusting a remote marker; timestamps more than five minutes in the future are rejected.
+
+
+When a create-only claim collides, PEE validates the existing claim envelope against the inbox Task's exact idempotency key before classifying it as owned by this device or another device. Malformed or mismatched claim records are rejected and never treated as proof of ownership.
+
+Inbox validation also rejects all Tasks that reuse the same idempotency key under different Task IDs. Every conflicting entry is surfaced as invalid and excluded from execution, preventing two devices from independently claiming logically duplicated work in the same configured queue snapshot. This is a conservative conflict policy, not a distributed lease or a guarantee against manually creating equivalent work under different keys.
+
+## Global idempotency claim reservation
+
+Before writing the Task-scoped audit claim, the worker creates a second
+create-only marker at
+`bridge/v1/claimed/idempotency/{idempotency_key}.json`. This marker is the
+queue-wide reservation for a logical operation: two different Task IDs that
+reuse the same idempotency key cannot both acquire it. A conflict is accepted
+only when the existing envelope validates and identifies the same Task ID and
+same device. A valid marker for a different Task ID returns
+`IDEMPOTENCY_KEY_CONFLICT`; the worker records the conflict and never executes
+that Task.
+
+For compatibility, the worker checks an existing Task-scoped claim before
+trying to reserve the global key. This preserves ownership created by older
+PEE versions and prevents a new device from reserving a key ahead of a legacy
+claim owner. If this device already owns the Task claim, it can create or
+reconcile the global marker and resume.
+
+The global marker is immutable and is not a renewable lease. If a device
+crashes after reserving a key, the reservation can remain and block that key
+until an owner reviews and manually resolves the repository state. PEE never
+steals a stale global reservation automatically. The two markers prevent
+concurrent duplicate claims across Task IDs, but they do not make arbitrary
+Python side effects exactly-once; local crash-journal and `needs_approval`
+semantics still apply. The Contents API's create-only conflict is the
+coordination primitive; this is not a general distributed transaction.
+
+For remote-claim diagnostics, PEE first reads the Task-scoped marker. If it
+does not exist, the worker may inspect the global idempotency marker using the
+Task's expected idempotency key. The fallback is accepted only when the
+envelope's Task ID and key both match; malformed or mismatched envelopes fail
+closed. This exposes owner and claim time when a process stopped between the
+two marker writes, so stale-claim review does not incorrectly report missing
+ownership metadata.
+
