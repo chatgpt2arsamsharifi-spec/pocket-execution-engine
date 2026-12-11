@@ -1028,7 +1028,9 @@ class PeeLinkQueueWorker(
             cancellationRequested = cancellationRequested
         )
         val errors = JSONArray(operationResult.errors.toString())
-        var exitCode = operationResult.exitCode
+        var exitCode = if (operationResult.timedOut) {
+            PeeLinkWorkspaceOperationExecutor.TASK_TIMEOUT_EXIT_CODE
+        } else operationResult.exitCode
         var cancelled = operationResult.cancelled || cancellationRequested()
         val afterSnapshot = try {
             WorkspaceSnapshot.capture(workspace)
