@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
+import android.util.Log
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONObject
@@ -24,9 +25,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PeeExecutorService : Service() {
     private lateinit var executorThread: HandlerThread
     private lateinit var messenger: Messenger
+    private var pythonStartupError: Exception? = null
 
     override fun onCreate() {
         super.onCreate()
+        // Initialize Chaquopy once in the service process lifecycle, on its
+        // main thread, before the execution HandlerThread is created.
+        try {
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(this))
+            }
+        } catch (error: Exception) {
+            pythonStartupError = error
+            Log.e(TAG, "Could not initialize Chaquopy in the executor process", error)
+        }
         executorThread = HandlerThread("PEE-Python-Executor").apply { start() }
         messenger = Messenger(Handler(executorThread.looper) { message ->
             handleMessage(message)
@@ -76,9 +88,13 @@ class PeeExecutorService : Service() {
                 "Python timeout is outside the supported range"
             }
 
-            if (!Python.isStarted()) {
-                Python.start(AndroidPlatform(applicationContext))
+            pythonStartupError?.let { startupError ->
+                throw IllegalStateException(
+                    "Python runtime initialization failed: ${startupError.message ?: startupError::class.java.simpleName}",
+                    startupError
+                )
             }
+            check(Python.isStarted()) { "Python runtime is not initialized in the executor process" }
             val workspace = File(applicationContext.filesDir, "pee-workspace")
             Python.getInstance().getModule("pee_runtime")
                 .callAttr("configure_workspace", workspace.absolutePath)
