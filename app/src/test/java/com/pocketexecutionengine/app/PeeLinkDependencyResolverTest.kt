@@ -171,6 +171,21 @@ class PeeLinkDependencyResolverTest {
     }
 
     @Test
+    fun keepsSeparateStronglyConnectedCyclesDistinct() {
+        val tasks = listOf(
+            graphTask("task-cycle-a-0001", "task-cycle-b-0001", "task-cycle-c-0001"),
+            graphTask("task-cycle-b-0001", "task-cycle-a-0001"),
+            graphTask("task-cycle-c-0001", "task-cycle-d-0001"),
+            graphTask("task-cycle-d-0001", "task-cycle-c-0001")
+        )
+        val components = PeeLinkDependencyResolver.findCyclicTaskComponents(tasks)
+        assertEquals(setOf("task-cycle-a-0001", "task-cycle-b-0001"), components["task-cycle-a-0001"])
+        assertEquals(setOf("task-cycle-c-0001", "task-cycle-d-0001"), components["task-cycle-c-0001"])
+        assertEquals(components["task-cycle-a-0001"], components["task-cycle-b-0001"])
+        assertEquals(components["task-cycle-c-0001"], components["task-cycle-d-0001"])
+    }
+
+    @Test
     fun sharedPrerequisiteAndCrossEdgesDoNotCreateFalseCycles() {
         val tasks = listOf(
             graphTask("task-shared-a-0001", "task-shared-root-0001", "task-shared-c-0001"),
