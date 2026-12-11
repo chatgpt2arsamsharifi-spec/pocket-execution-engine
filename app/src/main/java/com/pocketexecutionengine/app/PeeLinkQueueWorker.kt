@@ -372,7 +372,7 @@ class PeeLinkQueueWorker(
                 "Python source is empty or exceeds the 128 KiB task limit"
             }
             val response = JSONObject(
-                python.getModule("pee_runtime").callAttr("run_task", source).toString()
+                python.getModule("pee_runtime").callAttr("run_task", source, MAX_STEP_TIMEOUT_SECONDS).toString()
             )
             val stdout = response.optString("stdout")
             val stderr = response.optString("stderr")
@@ -506,6 +506,7 @@ class PeeLinkQueueWorker(
         private const val MAX_TASKS_PER_CYCLE = 3
         private const val MAX_STEPS = 10
         private const val MAX_SOURCE_BYTES = 128 * 1024
+        private const val MAX_STEP_TIMEOUT_SECONDS = 120
         private const val MAX_LOG_CHARS = 32 * 1024
         private const val MAX_ARTIFACT_TOTAL_BYTES = 2 * 1024 * 1024
         private const val MAX_ARTIFACT_PATHS = 20
