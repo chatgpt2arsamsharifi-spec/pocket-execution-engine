@@ -29,6 +29,7 @@ class GitHubActionsClientTest {
 
         assertEquals("GET", transport.method)
         assertTrue(transport.path!!.contains("visibility=all"))
+        assertTrue(transport.path!!.contains("page=1"))
         assertEquals(2, repositories.size)
         assertEquals("owner/private-app", repositories[0].fullName)
         assertTrue(repositories[0].isPrivate)
@@ -45,10 +46,54 @@ class GitHubActionsClientTest {
         )
         val branches = GitHubActionsClient({ "token" }, transport).listBranches("owner/project")
 
-        assertEquals("/repos/owner/project/branches?per_page=100", transport.path)
+        assertEquals("/repos/owner/project/branches?per_page=100&page=1", transport.path)
         assertEquals(2, branches.size)
         assertEquals("feature/android", branches[1].name)
         assertEquals("def456", branches[1].commitSha)
+    }
+
+
+    @Test
+    fun paginatesRepositoryAndBranchDiscoveryUntilTheFinalShortPage() {
+        val repositoryPageOne = (1..100).joinToString(prefix = "[", postfix = "]") { index ->
+            """{"full_name":"owner/repo$index","private":false,"default_branch":"main"}"""
+        }
+        val repositoryPaths = mutableListOf<String>()
+        val repositoryResponses = ArrayDeque(listOf(
+            GitHubHttpResponse(200, repositoryPageOne),
+            GitHubHttpResponse(200, """[{"full_name":"owner/repo101","private":true,"default_branch":"trunk"}]""")
+        ))
+        val repositoryTransport = object : GitHubHttpTransport {
+            override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+                repositoryPaths += path
+                return repositoryResponses.removeFirst()
+            }
+        }
+        val repositories = GitHubActionsClient({ "token" }, repositoryTransport).listAccessibleRepositories()
+        assertEquals(101, repositories.size)
+        assertEquals("owner/repo101", repositories.last().fullName)
+        assertTrue(repositoryPaths[0].endsWith("per_page=100&page=1"))
+        assertTrue(repositoryPaths[1].endsWith("per_page=100&page=2"))
+
+        val branchPageOne = (1..100).joinToString(prefix = "[", postfix = "]") { index ->
+            """{"name":"branch$index","commit":{"sha":"sha$index"}}"""
+        }
+        val branchPaths = mutableListOf<String>()
+        val branchResponses = ArrayDeque(listOf(
+            GitHubHttpResponse(200, branchPageOne),
+            GitHubHttpResponse(200, """[{"name":"branch101","commit":{"sha":"sha101"}}]""")
+        ))
+        val branchTransport = object : GitHubHttpTransport {
+            override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+                branchPaths += path
+                return branchResponses.removeFirst()
+            }
+        }
+        val branches = GitHubActionsClient({ "token" }, branchTransport).listBranches("owner/project")
+        assertEquals(101, branches.size)
+        assertEquals("branch101", branches.last().name)
+        assertTrue(branchPaths[0].endsWith("per_page=100&page=1"))
+        assertTrue(branchPaths[1].endsWith("per_page=100&page=2"))
     }
 
     @Test
