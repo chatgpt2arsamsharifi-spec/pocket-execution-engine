@@ -103,6 +103,29 @@ class PeeLinkDependencyResolverTest {
 
 
     @Test
+    fun cycleReportBecomesTerminalBlockedStateWithNamedPrerequisites() {
+        val waiting = PeeLinkDependencyResolver.resolve(task("task-cycle-parent-0001")) { null }
+        val blocked = PeeLinkDependencyResolver.blockedByCycle(
+            waiting,
+            listOf("task-cycle-parent-0001", "task-cycle-parent-0001")
+        )
+        assertEquals(PeeLinkDependencyState.BLOCKED, blocked.state)
+        assertEquals(listOf("task-cycle-parent-0001"), blocked.blockedBy)
+        assertEquals("dependency_cycle", blocked.blockedReason)
+    }
+
+    @Test
+    fun cycleReportRejectsEmptyCycleMembership() {
+        val waiting = PeeLinkDependencyResolver.resolve(task()) { null }
+        try {
+            PeeLinkDependencyResolver.blockedByCycle(waiting, emptyList())
+            throw AssertionError("Expected empty cycle rejection")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
     fun detectsTwoTaskDependencyCycle() {
         val tasks = listOf(
             graphTask("task-cycle-a-0001", "task-cycle-b-0001"),
