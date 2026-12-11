@@ -72,6 +72,8 @@ class PeeLinkGitHubQueueClient(
      */
     fun claimTask(task: PeeLinkTask, deviceId: String): PeeLinkClaimOutcome {
         require(deviceId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid device ID" }
+        // Re-check expiry at the claim boundary: a task may expire after inbox discovery.
+        require(task.expiresAt.isAfter(clock())) { "Task has expired" }
         if (ledger.isCompleted(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
 
         val claimPath = "bridge/v1/claimed/${task.taskId}.json"
