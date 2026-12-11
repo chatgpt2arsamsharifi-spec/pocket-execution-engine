@@ -20,6 +20,9 @@ interface PeeLinkTaskLedger {
     fun recordCompleted(idempotencyKey: String)
     fun cachedResult(idempotencyKey: String): PeeLinkResult?
     fun cacheResult(idempotencyKey: String, result: PeeLinkResult)
+    fun clearCachedResult(idempotencyKey: String) {}
+    fun executionAttempts(idempotencyKey: String): Int = 0
+    fun recordExecutionAttempt(idempotencyKey: String) {}
 }
 
 /**
@@ -263,6 +266,25 @@ class SharedPreferencesPeeLinkTaskLedger(
     override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) {
         check(preferences.edit().putString(resultStorageKey(idempotencyKey), result.toJson().toString()).commit()) {
             "Could not persist PEE Link execution result"
+        }
+    }
+
+    @Synchronized
+    override fun clearCachedResult(idempotencyKey: String) {
+        check(preferences.edit().remove(resultStorageKey(idempotencyKey)).commit()) {
+            "Could not clear PEE Link cached result"
+        }
+    }
+
+    @Synchronized
+    override fun executionAttempts(idempotencyKey: String): Int =
+        preferences.getInt("attempts_" + idempotencyKey, 0)
+
+    @Synchronized
+    override fun recordExecutionAttempt(idempotencyKey: String) {
+        val next = executionAttempts(idempotencyKey) + 1
+        check(preferences.edit().putInt("attempts_" + idempotencyKey, next).commit()) {
+            "Could not persist PEE Link execution attempt"
         }
     }
 
