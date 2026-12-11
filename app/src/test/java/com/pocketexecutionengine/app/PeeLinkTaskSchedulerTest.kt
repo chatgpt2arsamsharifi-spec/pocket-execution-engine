@@ -16,24 +16,31 @@ class PeeLinkTaskSchedulerTest {
         createdOffset: Long = 0,
         notBefore: Instant? = null,
         dependsOn: JSONArray = JSONArray()
-    ) = PeeLinkTask(
-        protocolVersion = "1.0",
-        taskId = id,
-        idempotencyKey = "idem-$id",
-        createdAt = now.minusSeconds(createdOffset),
-        expiresAt = now.plusSeconds(3600),
-        operationType = "run_python",
-        projectReference = JSONObject().put("workspace", "default"),
-        inputManifest = JSONObject(),
-        executionSteps = JSONArray(),
-        requestedTests = JSONArray(),
-        outputRequirements = JSONObject(),
-        permissionManifest = JSONObject(),
-        retryPolicy = JSONObject(),
-        priority = priority,
-        notBefore = notBefore,
-        dependsOn = dependsOn
-    )
+    ): PeeLinkTask {
+        val createdAt = if (notBefore != null && notBefore.isBefore(now)) {
+            notBefore.minusSeconds(60)
+        } else {
+            now.minusSeconds(createdOffset)
+        }
+        return PeeLinkTask(
+            protocolVersion = "1.0",
+            taskId = id,
+            idempotencyKey = "idem-$id",
+            createdAt = createdAt,
+            expiresAt = now.plusSeconds(3600),
+            operationType = "run_python",
+            projectReference = JSONObject().put("workspace", "default"),
+            inputManifest = JSONObject(),
+            executionSteps = JSONArray(),
+            requestedTests = JSONArray(),
+            outputRequirements = JSONObject(),
+            permissionManifest = JSONObject(),
+            retryPolicy = JSONObject(),
+            priority = priority,
+            notBefore = notBefore,
+            dependsOn = dependsOn
+        )
+    }
 
     @Test
     fun choosesEarliestFutureTaskOrRetryWakeAndIgnoresPastTimes() {
