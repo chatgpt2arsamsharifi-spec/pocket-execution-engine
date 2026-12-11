@@ -845,6 +845,13 @@ class PeeLinkQueueWorker(
         } catch (_: Exception) {
             null
         }
+        if (task.operationType == "workspace" && !deviceWorkspaceOperationsEnabled) {
+            return inputFailureResult(
+                task, started, workspace, beforeSnapshot,
+                "security_policy_rejection",
+                "Remote workspace operations were disabled before input materialization"
+            )
+        }
         val manifestFiles = PeeLinkInputManifest.parse(task.inputManifest)
         if (task.operationType == "workspace" && beforeSnapshot == null) {
             return inputFailureResult(
@@ -887,7 +894,6 @@ class PeeLinkQueueWorker(
             )
         }
         if (task.operationType == "workspace") {
-            check(deviceWorkspaceOperationsEnabled) { "Remote workspace operations are disabled on this device" }
             return executeWorkspaceTask(task, started, workspace, beforeSnapshot!!, cancellationRequested)
         }
 
