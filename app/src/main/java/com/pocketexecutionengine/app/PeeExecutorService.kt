@@ -53,7 +53,7 @@ class PeeExecutorService : Service() {
                 val pssKb = Debug.getPss()
                 if (pssKb > MAX_PSS_KB) {
                     try {
-                        reply.send(Message.obtain(null, MSG_RESOURCE_LIMIT).apply { arg1 = pssKb })
+                        reply.send(Message.obtain(null, MSG_RESOURCE_LIMIT).apply { arg1 = pssKb.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() })
                     } catch (_: Exception) {
                         // The caller may have disconnected; local enforcement remains active.
                     }
@@ -130,7 +130,7 @@ class PeeExecutorService : Service() {
         const val DEFAULT_TIMEOUT_SECONDS = 120
         const val MAX_TIMEOUT_SECONDS = 300
         const val MAX_SOURCE_BYTES = 128 * 1024
-        const val MAX_PSS_KB = 512 * 1024
+        const val MAX_PSS_KB = 512 * 1024L
         const val MEMORY_CHECK_INTERVAL_MILLIS = 500L
     }
 }
