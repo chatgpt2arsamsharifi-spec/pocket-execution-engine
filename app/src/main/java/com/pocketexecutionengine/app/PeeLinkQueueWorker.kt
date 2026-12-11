@@ -28,6 +28,7 @@ object PeeLinkQueueScheduler {
     const val PREFS = "pee_bridge_settings"
     const val UNIQUE_PERIODIC_NAME = "pee-link-periodic-poll"
     const val UNIQUE_IMMEDIATE_NAME = "pee-link-immediate-poll"
+    const val UNIQUE_RETRY_NAME = "pee-link-delayed-retry"
 
     fun configure(
         context: Context,
@@ -77,6 +78,19 @@ object PeeLinkQueueScheduler {
             .edit().putBoolean("enabled", false).commit()
         WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_PERIODIC_NAME)
         WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
+        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_RETRY_NAME)
+    }
+
+    fun scheduleRetry(context: Context, delaySeconds: Long) {
+        val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
+            .setInitialDelay(delaySeconds.coerceAtLeast(1), TimeUnit.SECONDS)
+            .setConstraints(
+                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            )
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            UNIQUE_RETRY_NAME, ExistingWorkPolicy.REPLACE, request
+        )
     }
 
     fun checkNow(context: Context) {
@@ -158,8 +172,33 @@ class PeeLinkQueueWorker(
                     }
                 }
 
-                val cached = ledger.cachedResult(task.idempotencyKey)
+                var cached = ledger.cachedResult(task.idempotencyKey)
+                if (cached?.status == PeeLinkStatus.FAILED && cached.retryable) {
+                    val decision = PeeLinkRetryPolicy.decide(
+                        task.retryPolicy,
+                        ledger.executionAttempts(task.idempotencyKey),
+                        retryableFailure = true,
+                        now = Instant.now()
+                    )
+                    if (!decision.shouldRetry) {
+                        val terminal = cached.copy(retryable = false)
+                        ledger.cacheResult(task.idempotencyKey, terminal)
+                        queue.publishResult(terminal)
+                        activity.record(task.taskId, "failed", "Retry stopped: " + decision.terminalReason)
+                        continue
+                    }
+                    val dueAt = decision.nextAttemptAt!!
+                    if (!PeeLinkRetryPolicy.isDue(dueAt, Instant.now())) {
+                        val delay = java.time.Duration.between(Instant.now(), dueAt).seconds.coerceAtLeast(1)
+                        PeeLinkQueueScheduler.scheduleRetry(applicationContext, delay)
+                        activity.record(task.taskId, "retry_wait", "Retry scheduled in " + delay + "s")
+                        continue
+                    }
+                    ledger.clearCachedResult(task.idempotencyKey)
+                    cached = null
+                }
                 val executionResult = cached ?: run {
+                    ledger.recordExecutionAttempt(task.idempotencyKey)
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Executing approved Python task locally")
@@ -183,6 +222,25 @@ class PeeLinkQueueWorker(
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                     }
+                }
+                if (executionResult.status == PeeLinkStatus.FAILED && executionResult.retryable) {
+                    val decision = PeeLinkRetryPolicy.decide(
+                        task.retryPolicy,
+                        ledger.executionAttempts(task.idempotencyKey),
+                        retryableFailure = true,
+                        now = Instant.now()
+                    )
+                    if (decision.shouldRetry) {
+                        queue.publishResult(executionResult)
+                        PeeLinkQueueScheduler.scheduleRetry(applicationContext, decision.delaySeconds)
+                        activity.record(task.taskId, "retry_wait", "Retry scheduled in " + decision.delaySeconds + "s")
+                        continue
+                    }
+                    val terminal = executionResult.copy(retryable = false)
+                    ledger.cacheResult(task.idempotencyKey, terminal)
+                    queue.publishResult(terminal)
+                    activity.record(task.taskId, "failed", "Retry stopped: " + decision.terminalReason)
+                    continue
                 }
                 val result = uploadTaskArtifacts(
                     task,
@@ -285,6 +343,10 @@ class PeeLinkQueueWorker(
         val artifactManifest = JSONArray()
 
         val completed = Instant.now()
+        val retryCodes = task.retryPolicy.optJSONArray("retry_on_exit_codes") ?: JSONArray()
+        val retryableFailure = exitCode != 0 && (0 until retryCodes.length()).any {
+            retryCodes.optInt(it, -1) == exitCode
+        }
         return PeeLinkResult(
             taskId = task.taskId,
             status = if (exitCode == 0) PeeLinkStatus.COMPLETED else PeeLinkStatus.FAILED,
@@ -297,7 +359,7 @@ class PeeLinkQueueWorker(
             testResults = JSONArray(),
             changedFiles = changedFiles,
             artifactManifest = artifactManifest,
-            retryable = false
+            retryable = retryableFailure
         )
     }
 
