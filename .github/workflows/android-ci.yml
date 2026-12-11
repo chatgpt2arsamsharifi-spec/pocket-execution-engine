@@ -83,7 +83,10 @@ jobs:
 
       - name: Run Android unit tests
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: |
+          mkdir -p app/build/pee-diagnostics
+          set -o pipefail
+          gradle --no-daemon :app:testDebugUnitTest --stacktrace --info 2>&1 | tee app/build/pee-diagnostics/unit-tests.log
 
       - name: Run Android Keystore instrumented tests
         if: github.event_name != 'workflow_dispatch' || inputs.operation != 'build_apk'
@@ -106,5 +109,6 @@ jobs:
           path: |
             app/build/reports/**
             app/build/test-results/**
+            app/build/pee-diagnostics/**
           if-no-files-found: ignore
           retention-days: 14
