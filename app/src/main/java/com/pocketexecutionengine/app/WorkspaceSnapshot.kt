@@ -70,7 +70,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
         fun readForUpload(root: File, relativePath: String, maxBytes: Int): ByteArray {
             validateRelativePath(relativePath)
             val canonicalRoot = root.canonicalFile
-            val target = File(root, relativePath)
+            val target = File(canonicalRoot, relativePath)
             require(target.isFile && !target.isSymbolicLink(canonicalRoot)) { "Output file is missing or is a symbolic link" }
             val canonical = target.canonicalFile
             require(canonical.path.startsWith(canonicalRoot.path + File.separator)) { "Output path escapes the PEE workspace" }
