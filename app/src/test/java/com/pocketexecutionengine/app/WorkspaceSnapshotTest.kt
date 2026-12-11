@@ -15,7 +15,10 @@ class WorkspaceSnapshotTest {
         java.io.File(root, "same.txt").writeText("same")
         java.io.File(root, "changed.txt").writeText("before")
         java.io.File(root, "removed.txt").writeText("remove")
+        val reports = java.io.File(root, "reports").apply { mkdirs() }
+        java.io.File(reports, "detail.txt").writeText("nested")
         val before = WorkspaceSnapshot.capture(root)
+        assertTrue(before.files.containsKey("reports/detail.txt"))
 
         java.io.File(root, "changed.txt").writeText("after")
         java.io.File(root, "removed.txt").delete()
