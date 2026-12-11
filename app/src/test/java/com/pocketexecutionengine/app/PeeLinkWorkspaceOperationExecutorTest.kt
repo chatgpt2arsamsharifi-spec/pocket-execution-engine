@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class PeeLinkWorkspaceOperationExecutorTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -137,6 +138,35 @@ class PeeLinkWorkspaceOperationExecutorTest {
         assertEquals(1, PeeLinkWorkspaceOperationExecutor.execute(
             root, JSONArray().put(delete), permissions()
         ).exitCode)
+    }
+
+    @Test fun rejectsSymbolicLinksForReadAndWriteAndHidesThemFromListings() {
+        val root = temporary.newFolder("workspace")
+        val outside = temporary.newFile("outside.txt")
+        outside.writeText("do not modify")
+        val link = File(root, "linked.txt")
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+
+        val read = PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(step("read_file", "linked.txt")), permissions()
+        )
+        val write = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(
+                step("write_file", "linked.txt", JSONObject()
+                    .put("content", "replacement").put("overwrite", true))
+            ),
+            permissions(read = false, write = true)
+        )
+        val listing = PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(step("list_files", "")), permissions()
+        )
+
+        assertEquals(1, read.exitCode)
+        assertEquals(1, write.exitCode)
+        assertEquals("do not modify", outside.readText())
+        val entries = listing.structuredLogs.getJSONObject(0).getJSONArray("entries")
+        assertEquals(0, entries.length())
     }
 
     @Test fun enforcesTotalReadAndWriteBudgets() {
