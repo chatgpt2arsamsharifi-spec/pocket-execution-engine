@@ -48,13 +48,13 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                     if (child.isSymbolicLink(canonicalRoot)) return@forEach
                     if (child.isDirectory) {
                         if (child.name !in EXCLUDED_DIRECTORIES) {
-                            val relative = if (relativeDirectory.isEmpty()) child.name else "\${relativeDirectory}/\${child.name}"
+                            val relative = if (relativeDirectory.isEmpty()) child.name else "${relativeDirectory}/${child.name}"
                             visit(child, relative)
                         }
                         return@forEach
                     }
                     if (!child.isFile || isSensitiveName(child.name)) return@forEach
-                    val relative = if (relativeDirectory.isEmpty()) child.name else "\${relativeDirectory}/\${child.name}"
+                    val relative = if (relativeDirectory.isEmpty()) child.name else "${relativeDirectory}/${child.name}"
                     require(files.size < MAX_FILES) { "Workspace snapshot exceeds $MAX_FILES files" }
                     val length = child.length()
                     require(length >= 0 && scannedBytes + length <= MAX_SCANNED_BYTES) { "Workspace snapshot exceeds the 25 MiB scan limit" }
