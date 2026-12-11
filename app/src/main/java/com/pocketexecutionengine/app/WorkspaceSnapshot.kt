@@ -1,0 +1,123 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
+
+data class WorkspaceFileRecord(val relativePath: String, val sizeBytes: Long, val sha256: String)
+
+data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
+    fun changesFrom(before: WorkspaceSnapshot): JSONArray {
+        val changes = JSONArray()
+        (files.keys + before.files.keys).toSortedSet().forEach { path ->
+            val old = before.files[path]
+            val current = files[path]
+            if (old?.sha256 != current?.sha256) {
+                changes.put(JSONObject()
+                    .put("path", path)
+                    .put("change", when {
+                        old == null -> "added"
+                        current == null -> "deleted"
+                        else -> "modified"
+                    })
+                    .put("size_bytes", current?.sizeBytes ?: 0L)
+                    .put("sha256", current?.sha256 ?: JSONObject.NULL))
+            }
+        }
+        return changes
+    }
+
+    companion object {
+        const val MAX_FILES = 2000
+        const val MAX_SCANNED_BYTES = 25L * 1024L * 1024L
+        private val EXCLUDED_DIRECTORIES = setOf(".git", ".gradle", ".idea", ".kotlin", ".svn", "build", "node_modules", ".venv", "venv", "__pycache__")
+        private val EXCLUDED_NAMES = setOf("local.properties", "google-services.json", "credentials.json", "id_rsa", "id_ed25519", ".env")
+        private val EXCLUDED_SUFFIXES = listOf(".keystore", ".jks", ".p12", ".pfx", ".pem", ".key")
+
+        fun capture(root: File): WorkspaceSnapshot {
+            require(root.exists() && root.isDirectory) { "PEE workspace is unavailable" }
+            val canonicalRoot = root.canonicalFile
+            val files = linkedMapOf<String, WorkspaceFileRecord>()
+            var scannedBytes = 0L
+
+            fun visit(directory: File, relativeDirectory: String) {
+                val children = directory.listFiles() ?: throw IllegalStateException("Cannot list workspace directory: $relativeDirectory")
+                children.sortedBy { it.name }.forEach { child ->
+                    if (child.isSymbolicLink(canonicalRoot)) return@forEach
+                    if (child.isDirectory) {
+                        if (child.name !in EXCLUDED_DIRECTORIES) {
+                            val relative = if (relativeDirectory.isEmpty()) child.name else "\${relativeDirectory}/\${child.name}"
+                            visit(child, relative)
+                        }
+                        return@forEach
+                    }
+                    if (!child.isFile || isSensitiveName(child.name)) return@forEach
+                    val relative = if (relativeDirectory.isEmpty()) child.name else "\${relativeDirectory}/\${child.name}"
+                    require(files.size < MAX_FILES) { "Workspace snapshot exceeds $MAX_FILES files" }
+                    val length = child.length()
+                    require(length >= 0 && scannedBytes + length <= MAX_SCANNED_BYTES) { "Workspace snapshot exceeds the 25 MiB scan limit" }
+                    scannedBytes += length
+                    files[relative] = WorkspaceFileRecord(relative, length, child.sha256())
+                }
+            }
+
+            visit(canonicalRoot, "")
+            return WorkspaceSnapshot(files)
+        }
+
+        fun readForUpload(root: File, relativePath: String, maxBytes: Int): ByteArray {
+            validateRelativePath(relativePath)
+            val canonicalRoot = root.canonicalFile
+            val target = File(root, relativePath)
+            require(target.isFile && !target.isSymbolicLink(canonicalRoot)) { "Output file is missing or is a symbolic link" }
+            val canonical = target.canonicalFile
+            require(canonical.path.startsWith(canonicalRoot.path + File.separator)) { "Output path escapes the PEE workspace" }
+            require(!isSensitiveName(target.name)) { "Sensitive-looking output filename is not eligible" }
+            require(target.length() in 1..maxBytes.toLong()) { "Output file is empty or exceeds the upload limit" }
+            return FileInputStream(target).use { input ->
+                val bytes = input.readBytes()
+                require(bytes.size <= maxBytes) { "Output file exceeds the upload limit" }
+                bytes
+            }
+        }
+
+        fun validateRelativePath(path: String) {
+            require(path.isNotBlank() && path.length <= 240) { "Invalid output path" }
+            require(!path.startsWith("/") && !path.contains('\\')) { "Output path must be workspace-relative" }
+            val segments = path.split('/')
+            require(segments.all { it.isNotBlank() && it != "." && it != ".." && it.matches(Regex("[A-Za-z0-9._-]{1,100}")) }) {
+                "Output path contains an unsupported segment"
+            }
+            require(segments.none { it in EXCLUDED_DIRECTORIES || isSensitiveName(it) }) {
+                "Output path targets an excluded directory or sensitive-looking file"
+            }
+        }
+
+        private fun isSensitiveName(name: String): Boolean {
+            val lower = name.lowercase()
+            return name in EXCLUDED_NAMES || lower == ".env" || lower.startsWith(".env.") ||
+                lower.startsWith("secrets.") || lower.startsWith("credentials.") ||
+                EXCLUDED_SUFFIXES.any(lower::endsWith)
+        }
+
+        private fun File.isSymbolicLink(root: File): Boolean = try {
+            canonicalFile != absoluteFile ||
+                (!canonicalFile.path.startsWith(root.path + File.separator) && canonicalFile != root)
+        } catch (_: Exception) { true }
+
+        private fun File.sha256(): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(this).use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+    }
+}
