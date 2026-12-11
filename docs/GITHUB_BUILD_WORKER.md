@@ -218,9 +218,7 @@ These checks reduce protocol ambiguity and accidental privilege expansion. They 
 
 Bridge task stdout and stderr are captured in bounded buffers of at most 64 KiB per stream. The Result marks output truncation explicitly rather than allowing unbounded in-memory log growth. Output artifact paths are validated against the workspace-relative path policy before execution is accepted, and permission values must be actual JSON booleans.
 
-Each remote Python execution step now has a 120-second cooperative deadline (the runtime API accepts a bounded value up to 300 seconds). The embedded Python runtime checks the deadline at Python bytecode line events and reports a structured `TimeoutError` when it is exceeded. This is intended to stop accidental infinite Python loops. It is not a hard kill: code can disable Python tracing, and a native extension or blocking system call may not produce line events while it is blocked. Cancellation from GitHub is still checked between steps and after each step, not asynchronously inside arbitrary code.
-
-These are resource and protocol safeguards, not a process sandbox: Python can still consume memory, access files available to the app process, and use the app's network permissions. Hard interruption of arbitrary Python code and OS-enforced CPU/memory/network quotas remain unimplemented and require a separately isolated execution architecture.
+Each remote Python step is capped at 120 seconds. The embedded Python runtime also checks a deadline at Python bytecode line events and reports a structured `TimeoutError` when it is exceeded. The dedicated executor process gives the caller a bounded response window and is terminated if a step does not return within its hard timeout plus a short termination grace. This can stop Python loops that disable tracing and many blocked native/system calls by terminating the whole executor process. GitHub cancellation is checked between steps and after each step; the separate-process boundary is not an OS permission sandbox.
 
 
 ## Separate-process Python executor
