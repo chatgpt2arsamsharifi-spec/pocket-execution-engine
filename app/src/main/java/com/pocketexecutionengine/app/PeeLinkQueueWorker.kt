@@ -416,11 +416,7 @@ class PeeLinkQueueWorker(
                     .map { index -> task.dependsOn.getString(index) }
                     .filter { it in cyclicTaskIds }
                 task.taskId to if (task.taskId in cyclicTaskIds) {
-                    report.copy(
-                        state = PeeLinkDependencyState.BLOCKED,
-                        blockedBy = cycleDependencies,
-                        blockedReason = "dependency_cycle"
-                    )
+                    PeeLinkDependencyResolver.blockedByCycle(report, cycleDependencies)
                 } else report
             }
             dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
