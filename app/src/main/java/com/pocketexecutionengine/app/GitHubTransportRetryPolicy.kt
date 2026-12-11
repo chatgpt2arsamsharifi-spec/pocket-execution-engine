@@ -1,7 +1,8 @@
 package com.pocketexecutionengine.app
 
 import java.time.Instant
-import java.time.format.DateTimeParseException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 data class GitHubRetryDecision(
@@ -49,7 +50,7 @@ object GitHubTransportRetryPolicy {
             return GitHubRetryDecision(false, 0)
         }
 
-        val retryAfterSeconds = normalized["retry-after"]?.trim()?.toLongOrNull()
+        val retryAfterSeconds = parseRetryAfterSeconds(normalized["retry-after"], nowEpochSeconds)
         val resetEpoch = normalized["x-ratelimit-reset"]?.trim()?.toLongOrNull()
         val serverDelay = when {
             retryAfterSeconds != null && retryAfterSeconds >= 0 ->
@@ -84,7 +85,7 @@ object GitHubTransportRetryPolicy {
             )
         if (statusCode != 429 && !rateLimited403) return null
 
-        val retryAfter = normalized["retry-after"]?.trim()?.toLongOrNull()
+        val retryAfter = parseRetryAfterSeconds(normalized["retry-after"], now.epochSecond)
         val resetEpoch = normalized["x-ratelimit-reset"]?.trim()?.toLongOrNull()
         val delaySeconds = when {
             retryAfter != null && retryAfter > 0 -> retryAfter
@@ -96,6 +97,18 @@ object GitHubTransportRetryPolicy {
         if (delaySeconds !in 1..86_400) return null
         return try {
             now.plusSeconds(delaySeconds)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseRetryAfterSeconds(value: String?, nowEpochSeconds: Long): Long? {
+        val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { return it.takeIf { seconds -> seconds >= 0 } }
+        return try {
+            val targetEpochSeconds = ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().epochSecond
+            (targetEpochSeconds - nowEpochSeconds).coerceAtLeast(0)
         } catch (_: Exception) {
             null
         }
