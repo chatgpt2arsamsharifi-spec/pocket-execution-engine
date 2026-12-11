@@ -550,7 +550,8 @@ class PeeLinkGitHubQueueClient(
         val file = readFile(repositoryPath)
             ?: throw IllegalStateException("Task input is missing from the repository: $relativePath")
         val encoded = file.optString("content")
-        val maxEncodedChars = ((maxBytes.toLong() + 2L) / 3L) * 4L + 4096L
+        // GitHub may line-wrap base64 content; allow bounded whitespace overhead.
+        val maxEncodedChars = ((maxBytes.toLong() + 2L) / 3L) * 4L + 64L * 1024L
         require(encoded.length.toLong() <= maxEncodedChars) {
             "Encoded Task input exceeds the download limit"
         }
