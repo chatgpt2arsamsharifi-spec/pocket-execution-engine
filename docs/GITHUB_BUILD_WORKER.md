@@ -108,3 +108,23 @@ Artifact transfer is separately opt-in at two levels:
 Only changed or newly created files matching those exact paths are considered. Deleted files are reported but never uploaded. Paths are validated against traversal, absolute paths, symlinks, excluded build folders, and common credential-like names. Each file is limited to 512 KiB, total transfer per Task to 2 MiB, and no more than 20 paths can be requested by the schema. Binary files are uploaded byte-for-byte to `bridge/v1/artifacts/{task_id}/{relative_path}`; the Result's `artifact_manifest` records path, size, SHA-256, repository path, and commit SHA. Failed artifact transfers are reported in `errors` without silently changing the Task's Python exit code. Transient network/API failures leave the completed execution Result cached locally; WorkManager retries artifact publication from that cache instead of rerunning Python. Successful artifact metadata is cached before final Result publication, so a Result-upload retry does not need to upload unchanged outputs again. This is an allowlist and filename filter, not a content-based secret detector: Task authors must be trusted and output paths must be reviewed.
 
 The artifact pipeline currently publishes files to GitHub Contents paths rather than creating GitHub Actions run artifacts. GitHub remains a transport/storage surface; the code execution remains local on Android.
+
+
+## PEE Link Result retrieval and ChatGPT handoff
+
+`PeeLinkResultReader` is the read-only counterpart to the queue publisher:
+
+- `readResult(taskId)` reads `bridge/v1/results/{task_id}.json` from the selected repository and branch.
+- It returns `null` when no Result has been published yet, and preserves intermediate states such as `running`, `needs_approval`, and terminal states.
+- It parses the typed PEE Link Result, rejects unsupported protocol versions, and verifies that the Result's Task ID matches the requested path.
+- Result documents are bounded to 1 MiB before parsing.
+- `downloadArtifact(taskId, manifestEntry)` accepts one Result manifest entry, verifies the exact Task-scoped repository path, rejects traversal/absolute/unsupported path segments, enforces the 512 KiB per-file limit, and verifies both declared byte count and SHA-256 before returning bytes.
+- The reader talks only to the GitHub API transport. It does not follow artifact redirects or forward credentials to a third-party host.
+
+### ChatGPT-side retrieval workflow
+
+When the GitHub connector is available to the ChatGPT session, the assistant can read the Result file directly from the repository at `bridge/v1/results/{task_id}.json`, inspect its structured logs/errors/changed-files/artifact manifest, and fetch specific artifact files from the exact paths listed in that manifest. No user file copy is needed in this handoff. This connector read is distinct from the Android `PeeLinkResultReader`; the latter validates files for the PEE app.
+
+The current ChatGPT environment does not provide a native custom MCP connection to this Android app, and the GitHub connector does not wake or invoke the phone. The existing loop is therefore: ChatGPT publishes a Task to the GitHub inbox, the opted-in PEE worker discovers it on its WorkManager schedule, PEE executes locally and publishes the Result, and ChatGPT reads the Result through its GitHub connector. Polling may be delayed by Android battery policy. This is a working transport design, not proof of a live end-to-end phone session; device authorization and physical-device execution remain unverified.
+
+Tests cover missing and completed Results, intermediate running state, mismatched Task IDs, unsupported protocol versions, binary artifact retrieval, hash/size mismatch, traversal, wrong Task scope, and size limits.
