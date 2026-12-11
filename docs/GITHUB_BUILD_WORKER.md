@@ -84,7 +84,9 @@ The Android app now includes a WorkManager-backed queue consumer:
 - Only `operation_type: "run_python"` is currently supported. The Task must also request `permission_manifest.allow_python_execution: true`, target the default PEE workspace, contain no requested test suite, and provide 1-10 execution steps.
 - Each step has the shape `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step.
 - The worker executes through the existing embedded Python runtime and returns structured stdout, stderr, exit code, and error information.
-- The worker claims tasks using a create-only claim marker, caches completed results locally before upload, and retries result publication without re-running code when a cached result is available.
+- The worker claims tasks using a create-only claim marker and publishes a `running` Result before starting local Python execution, so the remote queue can distinguish active work from an unprocessed inbox item.
+- Completed results are cached locally before upload, and publication retries reuse the cached result instead of re-running code.
+- A claim marker plus the `running` Result does not guarantee exactly-once execution. If the process dies after code side effects but before the completed Result is cached, a retry may execute the Task again.
 - One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
 
 **Execution security boundary:** Python execution is not an OS sandbox. Remote Python code runs with the PEE application's Android permissions and may access the app-private workspace and any capabilities available to the app, including network access. The feature is off by default and must only be enabled for a repository and task author the device owner trusts. The permission manifest is an additional per-task gate, not a substitute for the device-level opt-in.
