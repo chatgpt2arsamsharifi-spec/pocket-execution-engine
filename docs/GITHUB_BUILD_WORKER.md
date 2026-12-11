@@ -8,7 +8,7 @@
 - `run_tests`
 - `build_and_test`
 
-It can dispatch a workflow, correlate the accepted dispatch with a unique request ID, read workflow run state, inspect jobs and steps, and list run artifacts. The app includes a repository/branch picker, a fixed `build_and_test` dispatch action, and run monitoring. Discovery currently reads only the first 100 repositories and first 100 branches; it is not exhaustive for larger accounts. It does not accept arbitrary shell commands or arbitrary Gradle task strings.
+It can dispatch a workflow, correlate the accepted dispatch with a unique request ID, read workflow run state, inspect jobs and steps, and list run artifacts. The app includes a repository/branch picker, a fixed `build_and_test` dispatch action, and run monitoring. Repository and branch discovery follows GitHub API pages in batches of 100, stopping at the first short page. A hard safety cap of 20 pages (2,000 entries per collection) prevents unbounded requests; reaching that cap returns an explicit error rather than silently presenting a truncated list. It does not accept arbitrary shell commands or arbitrary Gradle task strings.
 
 The workflow's `run-name` includes the request ID. This is necessary because GitHub's workflow-dispatch endpoint returns HTTP 204 without returning the created run ID. PEE uses the run's display title to correlate the request instead of guessing based only on timestamps.
 
