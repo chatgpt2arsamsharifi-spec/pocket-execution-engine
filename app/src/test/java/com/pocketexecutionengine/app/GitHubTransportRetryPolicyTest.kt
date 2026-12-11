@@ -64,6 +64,28 @@ class GitHubTransportRetryPolicyTest {
     }
 
     @Test
+    fun honorsHttpDateRetryAfterValues() {
+        val short = GitHubTransportRetryPolicy.decide(
+            method = "GET",
+            statusCode = 429,
+            headers = mapOf("Retry-After" to "Thu, 01 Jan 1970 00:00:03 GMT"),
+            responseBody = "",
+            attempt = 1,
+            nowEpochSeconds = 0
+        )
+        val scheduled = GitHubTransportRetryPolicy.rateLimitRetryAt(
+            statusCode = 429,
+            headers = mapOf("Retry-After" to "Thu, 01 Jan 1970 00:02:00 GMT"),
+            responseBody = "",
+            now = java.time.Instant.EPOCH
+        )
+
+        assertTrue(short.shouldRetry)
+        assertEquals(3_000L, short.delayMillis)
+        assertEquals(java.time.Instant.ofEpochSecond(120), scheduled)
+    }
+
+    @Test
     fun recognizesPrimaryAndSecondaryRateLimitResponses() {
         val primary = GitHubTransportRetryPolicy.decide(
             "GET", 403,
