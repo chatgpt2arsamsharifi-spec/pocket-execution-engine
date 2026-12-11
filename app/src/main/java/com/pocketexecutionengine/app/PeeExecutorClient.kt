@@ -14,7 +14,6 @@ import android.os.RemoteException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -39,12 +38,26 @@ object PeeExecutorClient {
             suspendCancellableCoroutine<String> { continuation ->
                 val appContext = context.applicationContext
                 val remotePid = AtomicInteger(-1)
-                val bound = AtomicBoolean(false)
-                val unbound = AtomicBoolean(false)
+                val bindLock = Any()
+                var bindReturned = false
+                var bindAccepted = false
+                var unbindRequested = false
+                var unbound = false
 
                 lateinit var connection: ServiceConnection
                 fun unbind() {
-                    if (bound.get() && unbound.compareAndSet(false, true)) {
+                    val shouldUnbind = synchronized(bindLock) {
+                        if (!bindReturned) {
+                            unbindRequested = true
+                            false
+                        } else if (bindAccepted && !unbound) {
+                            unbound = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldUnbind) {
                         runCatching { appContext.unbindService(connection) }
                     }
                 }
@@ -53,7 +66,12 @@ object PeeExecutorClient {
                     Handler(Looper.getMainLooper()) { message ->
                         when (message.what) {
                             PeeExecutorService.MSG_STARTED -> {
-                                remotePid.set(message.arg1)
+                                val pid = message.arg1
+                                remotePid.set(pid)
+                                if (!continuation.isActive && pid > 0) {
+                                    Process.killProcess(pid)
+                                    unbind()
+                                }
                                 true
                             }
                             PeeExecutorService.MSG_RESULT -> {
@@ -70,12 +88,14 @@ object PeeExecutorClient {
 
                 connection = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
+                        if (!continuation.isActive) {
+                            unbind()
+                            return
+                        }
                         if (binder == null) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(
-                                    IllegalStateException("Python executor service returned no binder")
-                                )
-                            }
+                            continuation.resumeWithException(
+                                IllegalStateException("Python executor service returned no binder")
+                            )
                             unbind()
                             return
                         }
@@ -113,23 +133,40 @@ object PeeExecutorClient {
                     unbind()
                 }
 
-                bound.set(true)
+                if (!continuation.isActive) return@suspendCancellableCoroutine
                 try {
                     val accepted = appContext.bindService(
                         Intent(appContext, PeeExecutorService::class.java),
                         connection,
                         Context.BIND_AUTO_CREATE
                     )
+                    val shouldUnbind = synchronized(bindLock) {
+                        bindReturned = true
+                        bindAccepted = accepted
+                        if (unbindRequested && accepted && !unbound) {
+                            unbound = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldUnbind) {
+                        runCatching { appContext.unbindService(connection) }
+                    }
                     if (!accepted) {
-                        bound.set(false)
                         if (continuation.isActive) {
                             continuation.resumeWithException(
                                 IllegalStateException("Could not bind to Python executor service")
                             )
                         }
+                    } else if (!continuation.isActive) {
+                        unbind()
                     }
                 } catch (error: Exception) {
-                    bound.set(false)
+                    synchronized(bindLock) {
+                        bindReturned = true
+                        bindAccepted = false
+                    }
                     if (continuation.isActive) continuation.resumeWithException(error)
                 }
             }
