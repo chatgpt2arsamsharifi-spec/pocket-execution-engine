@@ -216,6 +216,16 @@ class PeeLinkTaskSecurityPolicyTest {
         assertTrue(reason!!.contains("permission"))
     }
 
+    @Test fun rejectsNonBooleanInputDownloadPermission() {
+        val invalid = inputTask(inputPermission = "true")
+        val reason = rejection(
+            invalid,
+            pythonEnabled = true,
+            inputDownloadsEnabled = true
+        )
+        assertTrue(reason!!.contains("boolean"))
+    }
+
     @Test fun rejectsMalformedInputManifestBeforeClaim() {
         val malformed = JSONObject().put("files", JSONArray().put(
             JSONObject().put("path", "../outside.txt")
