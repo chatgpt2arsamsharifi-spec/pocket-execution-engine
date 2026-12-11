@@ -57,7 +57,7 @@ object PeeLinkQueueScheduler {
         check(editor.commit()) { "Could not save PEE Link queue settings" }
 
         val manager = WorkManager.getInstance(context)
-        if (enabled && allowRemotePython) {
+        if (enabled && (allowRemotePython || allowRemoteWorkspaceOperations)) {
             val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
                 .addTag(EXECUTION_WORK_TAG)
                 .setConstraints(
@@ -104,7 +104,9 @@ object PeeLinkQueueScheduler {
     @Synchronized
     fun scheduleContinuation(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false) ||
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false)) ||
             prefs.getBoolean("continuation_pending", false)
         ) return
         val workName = UNIQUE_CONTINUATION_PREFIX + UUID.randomUUID()
@@ -182,7 +184,10 @@ object PeeLinkQueueScheduler {
     @Synchronized
     fun scheduleWakeAt(context: Context, wakeAt: Instant) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) return
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false))
+        ) return
         val now = Instant.now()
         if (!wakeAt.isAfter(now)) return
         val existingAt = prefs.getString("queue_wake_at", null)?.let {
@@ -303,7 +308,10 @@ class PeeLinkQueueWorker(
         PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
         PeeLinkQueueScheduler.reconcileScheduledWake(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
+        if (!prefs.getBoolean("enabled", false) ||
+            !(prefs.getBoolean("allow_remote_python", false) ||
+                prefs.getBoolean("allow_remote_workspace_operations", false))
+        ) {
             return@withContext ListenableWorker.Result.success()
         }
 
@@ -337,18 +345,24 @@ class PeeLinkQueueWorker(
             )
             val now = Instant.now()
             val allowRemoteWorkspaceOperations = prefs.getBoolean("allow_remote_workspace_operations", false)
+            val allowRemotePython = prefs.getBoolean("allow_remote_python", false)
             val inboxTasks = queue.listInboxTasks()
-            if (!allowRemoteWorkspaceOperations) {
-                inboxTasks.filter { it.operationType == "workspace" }.forEach { task ->
-                    activity.record(
-                        task.taskId,
-                        "permission_wait",
+            inboxTasks.filter { task ->
+                (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
+                    (task.operationType == "run_python" && !allowRemotePython)
+            }.forEach { task ->
+                activity.record(
+                    task.taskId,
+                    "permission_wait",
+                    if (task.operationType == "workspace") {
                         "Workspace Task is waiting for the device owner's workspace-operation opt-in"
-                    )
-                }
+                    } else {
+                        "Python Task is waiting for the device owner's remote-Python opt-in"
+                    }
+                )
             }
             val allDiscoveredTasks = inboxTasks.filter { task ->
-                isSupportedTask(task, allowRemoteWorkspaceOperations)
+                isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython)
             }
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
@@ -610,7 +624,8 @@ class PeeLinkQueueWorker(
                 val executionResult = cached ?: run {
                     val securityRejection = PeeLinkTaskSecurityPolicy.rejectionReason(
                         task,
-                        deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations
+                        deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
+                        devicePythonExecutionEnabled = allowRemotePython
                     )
                     if (securityRejection != null) {
                         val rejected = PeeLinkResult(
@@ -784,10 +799,12 @@ class PeeLinkQueueWorker(
 
     private fun isSupportedTask(
         task: PeeLinkTask,
-        deviceWorkspaceOperationsEnabled: Boolean
+        deviceWorkspaceOperationsEnabled: Boolean,
+        devicePythonExecutionEnabled: Boolean
     ): Boolean = PeeLinkTaskSecurityPolicy.rejectionReason(
         task,
-        deviceWorkspaceOperationsEnabled = deviceWorkspaceOperationsEnabled
+        deviceWorkspaceOperationsEnabled = deviceWorkspaceOperationsEnabled,
+        devicePythonExecutionEnabled = devicePythonExecutionEnabled
     ) == null
 
     private suspend fun executeTask(
