@@ -39,8 +39,21 @@ The selected GitHub authorization must be able to access the chosen repository a
 5. PEE reads run status, job status, and bounded step details.
 6. PEE retrieves only artifacts belonging to that exact run.
 
-Artifact download and extraction, local Kotlin project inspection, repository discovery, explicit workspace publishing, and fixed build dispatch/monitoring are implemented in code, subject to CI and device validation. Inbox discovery now walks the Git Trees API directory hierarchy, avoiding the Contents API 1,000-entry directory cap and failing explicitly if GitHub reports a truncated tree. Workflow job and artifact listings now paginate in batches of 100 with an explicit 2,000-entry safety cap. Bounded detailed log presentation, retry strategy, and a complete end-to-end local-workspace build lifecycle remain unfinished. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
+Artifact download and extraction, local Kotlin project inspection, repository discovery, explicit workspace publishing, and fixed build dispatch/monitoring are implemented in code, subject to CI and device validation. Inbox discovery now walks the Git Trees API directory hierarchy, avoiding the Contents API 1,000-entry directory cap and failing explicitly if GitHub reports a truncated tree. Workflow job and artifact listings now paginate in batches of 100 with an explicit 2,000-entry safety cap. Bounded detailed log presentation and a complete end-to-end local-workspace build lifecycle remain unfinished. The shared GitHub HTTP transport now retries only safe GET requests for transient network failures and selected transient HTTP statuses, with at most three attempts and bounded delays. It never automatically replays POST/PUT/PATCH/DELETE writes because a lost response can leave the write outcome ambiguous. Long Retry-After and primary rate-limit reset hints are converted into a scheduled WorkManager queue wake-up rather than keeping a worker asleep; other transport failures use WorkManager retry. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
 
+## GitHub transport recovery
+
+The shared `UrlConnectionGitHubTransport` applies a conservative retry policy to idempotent `GET` requests only:
+
+- Retries selected transient statuses (408, 425, 429, 500, 502, 503, 504), primary rate-limit 403 responses, and I/O failures.
+- Makes at most three total attempts with bounded exponential delays.
+- Honors short `Retry-After` hints and defers longer waits to the queue scheduler.
+- For primary rate limits, uses `X-RateLimit-Reset` when available.
+- Does not replay writes such as workflow dispatch `POST` or Contents API `PUT`; after a lost response their outcome may be ambiguous.
+- Queue workers persist completed execution Results before publication. A transient upload failure therefore retries publication from the cached Result rather than executing the Python Task again.
+- Rate-limit responses with a usable server reset time schedule a future WorkManager wake-up. Other network/API failures return WorkManager retry. Android may delay background work, so this is eventual recovery rather than guaranteed instant delivery.
+
+This policy does not provide exactly-once execution for arbitrary external side effects. The execution journal and `needs_approval` recovery remain the safeguards for ambiguous process death during local execution.
 ## Security and reliability
 
 - Validate repository identifiers and workflow file names before requests.
