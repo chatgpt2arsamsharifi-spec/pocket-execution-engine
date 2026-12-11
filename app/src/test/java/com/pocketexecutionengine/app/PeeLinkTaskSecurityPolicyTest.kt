@@ -114,6 +114,11 @@ class PeeLinkTaskSecurityPolicyTest {
         assertTrue(rejection(future)!!.contains("future"))
     }
 
+    @Test fun rejectsPythonTaskWhenDeviceOptInIsOff() {
+        val reason = rejection(task(), pythonEnabled = false)
+        assertTrue(reason!!.contains("disabled on this device"))
+    }
+
     @Test fun rejectsWorkspaceTaskWhenDeviceOptInIsOff() {
         val reason = rejection(workspaceTask(), pythonEnabled = false)
         assertTrue(reason!!.contains("disabled on this device"))
