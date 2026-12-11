@@ -18,6 +18,8 @@ interface PeeLinkTaskLedger {
     fun isClaimed(idempotencyKey: String): Boolean
     fun recordClaimed(idempotencyKey: String)
     fun recordCompleted(idempotencyKey: String)
+    fun cachedResult(idempotencyKey: String): PeeLinkResult?
+    fun cacheResult(idempotencyKey: String, result: PeeLinkResult)
 }
 
 /**
@@ -45,6 +47,7 @@ class PeeLinkGitHubQueueClient(
     fun listInboxTasks(): List<PeeLinkTask> {
         val path = contentsPath("bridge/v1/inbox") + "?ref=" + encode(branch)
         val response = transport.execute("GET", path, null)
+        if (response.statusCode == 404) return emptyList()
         requireSuccess(response)
         val entries = JSONArray(response.body)
         val tasks = mutableListOf<PeeLinkTask>()
@@ -85,7 +88,9 @@ class PeeLinkGitHubQueueClient(
             ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.CLAIMED
         }
-        if (response.statusCode != 422) throw GitHubApiException(response.statusCode, response.body)
+        if (response.statusCode != 409 && response.statusCode != 422) {
+            throw GitHubApiException(response.statusCode, response.body)
+        }
 
         val existing = readFile(claimPath)
             ?: throw GitHubApiException(422, "Claim already exists but could not be read")
@@ -202,7 +207,22 @@ class SharedPreferencesPeeLinkTaskLedger(
         }
     }
 
-    private fun storageKey(value: String): String = "processed_${value}"
+    @Synchronized
+    override fun cachedResult(idempotencyKey: String): PeeLinkResult? {
+        val raw = preferences.getString(resultStorageKey(idempotencyKey), null) ?: return null
+        return PeeLinkResult.fromJson(JSONObject(raw))
+    }
+
+    @Synchronized
+    override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) {
+        check(preferences.edit().putString(resultStorageKey(idempotencyKey), result.toJson().toString()).commit()) {
+            "Could not persist PEE Link execution result"
+        }
+    }
+
+    private fun resultStorageKey(value: String): String = "result_" + value
+
+    private fun storageKey(value: String): String = "processed_" + value
 }
 
 /** Small RFC 4648 codec so minSdk 24 does not depend on java.util.Base64. */
