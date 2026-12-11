@@ -207,7 +207,7 @@ class PeeLinkQueueWorker(
                     )
                     ledger.cacheResult(task.idempotencyKey, uncertain)
                     ledger.clearExecutionStarted(task.idempotencyKey)
-                    ledger.clearPendingApprovedRerun(task.idempotencyKey)
+                    ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
                     queue.publishResult(uncertain)
                     activity.record(task.taskId, "needs_approval", "Interrupted execution requires review; automatic replay blocked")
                     continue
@@ -215,9 +215,9 @@ class PeeLinkQueueWorker(
                 if (cached?.status == PeeLinkStatus.NEEDS_APPROVAL) {
                     // A local pending marker closes the crash window after remote
                     // approval consumption but before the next execution journal.
-                    val alreadyConsumed = ledger.hasPendingApprovedRerun(task.idempotencyKey)
+                    val alreadyConsumed = ledger.hasPendingApprovedRerun(task.idempotencyKey, task.taskId)
                     val approved = alreadyConsumed || queue.consumeRerunApproval(task.taskId).also { consumed ->
-                        if (consumed) ledger.markPendingApprovedRerun(task.idempotencyKey)
+                        if (consumed) ledger.markPendingApprovedRerun(task.idempotencyKey, task.taskId)
                     }
                     if (!approved) {
                         activity.record(
