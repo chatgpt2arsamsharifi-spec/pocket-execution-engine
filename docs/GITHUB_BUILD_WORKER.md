@@ -136,6 +136,8 @@ The Android app now includes a WorkManager-backed queue consumer:
 - Polling is disabled by default. The user must explicitly enable the queue and separately opt in to at least one capability: remote Python or structured workspace operations.
 - Disconnecting GitHub or disabling all enabled remote-execution capabilities cancels scheduled queue work.
 - Supported operation types are `run_python` and `workspace`. Python Tasks require both the device-level remote-Python switch and `permission_manifest.allow_python_execution: true`. Workspace Tasks require the independent device-level workspace switch plus explicit `allow_workspace_read` and `allow_workspace_write` booleans; each step is checked against its required grant.
+- Optional Task inputs are described by `input_manifest.files`. The device owner must separately enable **Allow Task input downloads** (off by default), and the Task must set `permission_manifest.allow_input_download: true`. Each manifest item contains only a workspace-relative `path`, exact `size_bytes`, and lowercase SHA-256 digest. PEE derives the remote path as `bridge/v1/inputs/{task_id}/{path}`; the manifest cannot select arbitrary repository paths.
+- Input transfer is limited to 10 files, 1 MiB per file, 5 MiB total, and 60 seconds. Files are downloaded and all sizes/digests verified before any workspace write begins. Materialization creates new files only, rejects traversal, sensitive/excluded paths, symbolic-link parents, case-colliding paths, and existing targets. If a commit step fails or cancellation arrives, files and empty directories created by that materialization attempt are rolled back. Existing workspace files are never overwritten.
 - Python steps use `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step. Workspace steps use the bounded `list_files`, `read_file`, and `write_file` vocabulary documented below.
 - Python Tasks execute through the dedicated embedded Python executor. Workspace Tasks use a separate file-operation engine and do not start Python. Both return structured logs, exit status, changed paths, and errors.
 - The worker claims Tasks using a create-only claim marker and publishes a `running` Result before starting the approved local operation, so the remote queue can distinguish active work from an unprocessed inbox item.
@@ -150,6 +152,39 @@ The Android app now includes a WorkManager-backed queue consumer:
 **Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
 
 The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, or physical-device validation. Inbox discovery uses non-recursive Git Trees API traversal instead of the Contents API's 1,000-entry directory listing. If GitHub marks an individual directory tree as truncated, polling fails explicitly rather than silently skipping Tasks; very large inbox sharding remains future work. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+
+### Task input manifest and automatic materialization
+
+ChatGPT or another authorized producer places each input file in the selected queue repository at:
+
+```text
+bridge/v1/inputs/{task_id}/{relative_path}
+```
+
+The Task references those files without embedding file bytes or accepting an arbitrary repository source path:
+
+```json
+{
+  "input_manifest": {
+    "files": [
+      {
+        "path": "data/source.csv",
+        "size_bytes": 2048,
+        "sha256": "<64 lowercase hexadecimal characters>"
+      }
+    ]
+  },
+  "permission_manifest": {
+    "allow_input_download": true
+  }
+}
+```
+
+The owner must also enable **Allow Task input downloads** on the phone. This capability is independent from remote Python, workspace-operation, and artifact-upload switches. Empty input manifests need no input-download grant.
+
+The worker derives the repository path from the Task ID and manifest-relative path, downloads through the GitHub Contents API, then verifies exact byte count and SHA-256 before writing anything. Current bounds are 10 files, 1 MiB per file, 5 MiB total, and a 60-second materialization budget. The manifest rejects duplicate/case-colliding paths, unknown fields, traversal, excluded/sensitive paths, and malformed digests. PEE creates new files only; an existing destination is an error, never an implicit overwrite. Download and verification complete for every file before the write phase. If a write or cancellation fails during materialization, files and empty directories created by that attempt are rolled back. The normal pre/post workspace snapshot includes the newly materialized inputs in the Task's `changed_files` report.
+
+This is a repository-backed input transport, not a general-purpose file browser or remote filesystem mount. The GitHub repository remains the transport; all writes happen locally in the app-private PEE workspace.
 
 ### Workspace change reports and bounded artifact uploads
 
