@@ -5,19 +5,85 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "protocol_version", "task_id", "idempotency_key", "created_at", "expires_at",
-    "operation_type", "project_reference", "input_manifest", "execution_steps",
-    "requested_tests", "output_requirements", "permission_manifest", "retry_policy"
+    "protocol_version",
+    "task_id",
+    "idempotency_key",
+    "created_at",
+    "expires_at",
+    "operation_type",
+    "project_reference",
+    "input_manifest",
+    "execution_steps",
+    "requested_tests",
+    "output_requirements",
+    "permission_manifest",
+    "retry_policy"
   ],
   "properties": {
-    "protocol_version": { "const": "1.0" },
-    "task_id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$" },
-    "idempotency_key": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$" },
-    "created_at": { "type": "string", "format": "date-time" },
-    "expires_at": { "type": "string", "format": "date-time" },
-    "operation_type": { "enum": ["run_python", "workspace"] },
-    "project_reference": { "type": "object" },
-    "input_manifest": { "type": "object" },
+    "protocol_version": {
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "operation_type": {
+      "enum": [
+        "run_python",
+        "workspace"
+      ]
+    },
+    "project_reference": {
+      "type": "object"
+    },
+    "input_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "size_bytes",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240,
+                "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1048576
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          }
+        }
+      }
+    },
     "execution_steps": {
       "type": "array",
       "minItems": 1,
@@ -27,39 +93,83 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["type", "source"],
+            "required": [
+              "type",
+              "source"
+            ],
             "properties": {
-              "type": { "const": "run_python" },
-              "source": { "type": "string", "minLength": 1, "maxLength": 131072 }
+              "type": {
+                "const": "run_python"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 131072
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["type"],
+            "required": [
+              "type"
+            ],
             "properties": {
-              "type": { "const": "list_files" },
-              "path": { "type": "string", "maxLength": 240, "pattern": "^(|[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)$" }
+              "type": {
+                "const": "list_files"
+              },
+              "path": {
+                "type": "string",
+                "maxLength": 240,
+                "pattern": "^(|[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)$"
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["type", "path"],
+            "required": [
+              "type",
+              "path"
+            ],
             "properties": {
-              "type": { "const": "read_file" },
-              "path": { "type": "string", "minLength": 1, "maxLength": 240, "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" }
+              "type": {
+                "const": "read_file"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240,
+                "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["type", "path", "content", "overwrite"],
+            "required": [
+              "type",
+              "path",
+              "content",
+              "overwrite"
+            ],
             "properties": {
-              "type": { "const": "write_file" },
-              "path": { "type": "string", "minLength": 1, "maxLength": 240, "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" },
-              "content": { "type": "string", "maxLength": 131072 },
-              "overwrite": { "type": "boolean" }
+              "type": {
+                "const": "write_file"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240,
+                "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+              },
+              "content": {
+                "type": "string",
+                "maxLength": 131072
+              },
+              "overwrite": {
+                "type": "boolean"
+              }
             }
           }
         ]
@@ -68,7 +178,9 @@
     "requested_tests": {
       "type": "array",
       "maxItems": 100,
-      "items": { "type": "object" }
+      "items": {
+        "type": "object"
+      }
     },
     "output_requirements": {
       "type": "object",
@@ -90,55 +202,138 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "allow_python_execution": { "type": "boolean" },
-        "allow_artifact_upload": { "type": "boolean", "default": false },
-        "allow_workspace_read": { "type": "boolean" },
-        "allow_workspace_write": { "type": "boolean" }
+        "allow_python_execution": {
+          "type": "boolean"
+        },
+        "allow_artifact_upload": {
+          "type": "boolean",
+          "default": false
+        },
+        "allow_workspace_read": {
+          "type": "boolean"
+        },
+        "allow_workspace_write": {
+          "type": "boolean"
+        },
+        "allow_input_download": {
+          "type": "boolean",
+          "default": false
+        }
       }
     },
     "retry_policy": {
       "type": "object",
       "properties": {
-        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5, "default": 1 },
-        "initial_delay_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60 },
-        "max_delay_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600 },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "default": 1
+        },
+        "initial_delay_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 60
+        },
+        "max_delay_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400,
+          "default": 3600
+        },
         "retry_on_exit_codes": {
-          "type": "array", "maxItems": 16, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 1, "maximum": 255 },
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
           "default": []
         }
       }
     },
-    "priority": { "type": "integer", "minimum": 0, "maximum": 100, "default": 50 },
-    "not_before": { "type": ["string", "null"], "format": "date-time" },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 50
+    },
+    "not_before": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "depends_on": {
-      "type": "array", "maxItems": 10, "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$" }
+      "type": "array",
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+      }
     }
   },
   "allOf": [
     {
-      "if": { "properties": { "operation_type": { "const": "run_python" } }, "required": ["operation_type"] },
+      "if": {
+        "properties": {
+          "operation_type": {
+            "const": "run_python"
+          }
+        },
+        "required": [
+          "operation_type"
+        ]
+      },
       "then": {
         "properties": {
           "execution_steps": {
             "items": {
               "type": "object",
-              "required": ["type", "source"],
-              "properties": { "type": { "const": "run_python" } }
+              "required": [
+                "type",
+                "source"
+              ],
+              "properties": {
+                "type": {
+                  "const": "run_python"
+                }
+              }
             }
           }
         }
       }
     },
     {
-      "if": { "properties": { "operation_type": { "const": "workspace" } }, "required": ["operation_type"] },
+      "if": {
+        "properties": {
+          "operation_type": {
+            "const": "workspace"
+          }
+        },
+        "required": [
+          "operation_type"
+        ]
+      },
       "then": {
         "properties": {
           "execution_steps": {
             "items": {
               "type": "object",
-              "properties": { "type": { "enum": ["list_files", "read_file", "write_file"] } }
+              "properties": {
+                "type": {
+                  "enum": [
+                    "list_files",
+                    "read_file",
+                    "write_file"
+                  ]
+                }
+              }
             }
           }
         }
