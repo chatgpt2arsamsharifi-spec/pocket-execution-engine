@@ -13,7 +13,7 @@ class PeeLinkRetryPolicyTest {
         val policy = JSONObject().put("max_attempts", 3)
         val decision = PeeLinkRetryPolicy.decide(policy, 1, true, now)
         assertTrue(decision.shouldRetry)
-        assertEquals(2, decision.delaySeconds)
+        assertEquals(60L, decision.delaySeconds)
         assertEquals(now.plusSeconds(60), decision.nextAttemptAt)
     }
 
