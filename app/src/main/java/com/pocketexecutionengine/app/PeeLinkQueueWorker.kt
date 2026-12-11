@@ -961,6 +961,79 @@ class PeeLinkQueueWorker(
         )
     }
 
+    private fun executeWorkspaceTask(
+        task: PeeLinkTask,
+        cancellationRequested: () -> Boolean
+    ): PeeLinkResult {
+        val started = Instant.now()
+        val workspace = File(App.instance.filesDir, "pee-workspace")
+        val beforeSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            val completed = Instant.now()
+            return PeeLinkResult(
+                taskId = task.taskId,
+                status = PeeLinkStatus.FAILED,
+                startedAt = started,
+                completedAt = completed,
+                executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+                exitCode = 1,
+                structuredLogs = JSONArray(),
+                errors = JSONArray().put(
+                    JSONObject().put("type", "workspace_snapshot_error")
+                        .put("message", error.message ?: "Could not snapshot workspace before operation")
+                ),
+                testResults = JSONArray(),
+                changedFiles = JSONArray(),
+                artifactManifest = JSONArray(),
+                retryable = false
+            )
+        }
+
+        val operationResult = PeeLinkWorkspaceOperationExecutor.execute(
+            workspace = workspace,
+            steps = task.executionSteps,
+            permissions = task.permissionManifest,
+            cancellationRequested = cancellationRequested
+        )
+        val errors = JSONArray(operationResult.errors.toString())
+        var exitCode = operationResult.exitCode
+        var cancelled = operationResult.cancelled || cancellationRequested()
+        val afterSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            exitCode = 1
+            errors.put(
+                JSONObject().put("type", "workspace_snapshot_error")
+                    .put("message", error.message ?: "Could not snapshot workspace after operation")
+            )
+            null
+        }
+        if (cancelled && errors.length() == 0) {
+            errors.put(JSONObject().put("type", "cancelled")
+                .put("message", "Owner requested Task cancellation"))
+        }
+        val completed = Instant.now()
+        return PeeLinkResult(
+            taskId = task.taskId,
+            status = when {
+                cancelled -> PeeLinkStatus.CANCELLED
+                exitCode == 0 -> PeeLinkStatus.COMPLETED
+                else -> PeeLinkStatus.FAILED
+            },
+            startedAt = started,
+            completedAt = completed,
+            executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+            exitCode = if (cancelled) null else exitCode,
+            structuredLogs = operationResult.structuredLogs,
+            errors = errors,
+            testResults = JSONArray(),
+            changedFiles = if (afterSnapshot != null) afterSnapshot.changesFrom(beforeSnapshot) else JSONArray(),
+            artifactManifest = JSONArray(),
+            retryable = false
+        )
+    }
+
     /**
      * Uploads only exact paths requested by the Task, and only when both the
      * device owner and the Task independently grant artifact-transfer permission.
