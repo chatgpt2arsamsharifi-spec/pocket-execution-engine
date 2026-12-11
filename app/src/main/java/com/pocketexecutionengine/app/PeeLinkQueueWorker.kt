@@ -333,7 +333,7 @@ class PeeLinkQueueWorker(
                     ledger.markExecutionStarted(task.idempotencyKey)
                     // Once the new execution journal is durable, the approval has
                     // authorized exactly this attempt and cannot be reused.
-                    ledger.clearPendingApprovedRerun(task.idempotencyKey)
+                    ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
                     // Publish an observable running state before starting local execution.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Executing approved Python task locally")
