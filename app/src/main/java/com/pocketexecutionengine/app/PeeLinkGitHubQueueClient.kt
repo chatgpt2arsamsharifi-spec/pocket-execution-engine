@@ -95,6 +95,17 @@ class PeeLinkGitHubQueueClient(
                 onInvalidInboxEntry(taskId)
             }
         }
+        // An idempotency key identifies one logical operation, not merely one
+        // device-local cache entry. If multiple inbox files reuse it, reject
+        // every conflicting Task before any device can claim or execute one.
+        val duplicateKeys = tasks.groupBy { it.idempotencyKey }
+            .filterValues { it.size > 1 }
+            .keys
+        if (duplicateKeys.isNotEmpty()) {
+            val conflicts = tasks.filter { it.idempotencyKey in duplicateKeys }
+            conflicts.forEach { onInvalidInboxEntry(it.taskId) }
+            return tasks.filterNot { it.idempotencyKey in duplicateKeys }
+        }
         return tasks
     }
 
