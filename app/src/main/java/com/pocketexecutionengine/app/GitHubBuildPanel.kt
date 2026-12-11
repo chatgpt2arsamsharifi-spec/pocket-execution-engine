@@ -691,7 +691,7 @@ fun GitHubBuildPanel(
                                 buildStatus = "A queue check was scheduled."
                                 onStatus(buildStatus)
                             },
-                            enabled = connected && bridgeEnabled && allowRemotePython
+                            enabled = connected && bridgeEnabled && (allowRemotePython || allowRemoteWorkspaceOperations)
                         ) { Text("Check now") }
                         OutlinedButton(
                             onClick = {
