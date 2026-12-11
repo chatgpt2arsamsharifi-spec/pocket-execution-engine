@@ -105,7 +105,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
 
         private fun isSensitiveName(name: String): Boolean {
             val lower = name.lowercase()
-            return name in EXCLUDED_NAMES || lower == ".env" || lower.startsWith(".env.") ||
+            return lower in EXCLUDED_NAMES || lower == ".env" || lower.startsWith(".env.") ||
                 lower.startsWith("secrets.") || lower.startsWith("credentials.") ||
                 EXCLUDED_SUFFIXES.any(lower::endsWith)
         }
