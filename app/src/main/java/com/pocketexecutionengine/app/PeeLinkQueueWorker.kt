@@ -35,6 +35,7 @@ object PeeLinkQueueScheduler {
         branch: String,
         clientId: String,
         allowRemotePython: Boolean,
+        allowArtifactUploads: Boolean = false,
         enabled: Boolean
     ) {
         require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
@@ -46,6 +47,7 @@ object PeeLinkQueueScheduler {
             .putString("branch", branch)
             .putString("client_id", clientId.trim())
             .putBoolean("allow_remote_python", allowRemotePython)
+            .putBoolean("allow_artifact_uploads", allowArtifactUploads)
             .putBoolean("enabled", enabled)
         if (!prefs.contains("device_id")) editor.putString("device_id", UUID.randomUUID().toString())
         check(editor.commit()) { "Could not save PEE Link queue settings" }
@@ -172,7 +174,11 @@ class PeeLinkQueueWorker(
                             retryable = true
                         )
                     )
-                    executeTask(task, queue).also {
+                    executeTask(
+                        task,
+                        queue,
+                        prefs.getBoolean("allow_artifact_uploads", false)
+                    ).also {
                         // Persist the completed output before attempting network publication.
                         ledger.cacheResult(task.idempotencyKey, it)
                     }
@@ -212,7 +218,11 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun executeTask(task: PeeLinkTask, queue: PeeLinkGitHubQueueClient): PeeLinkResult {
+    private fun executeTask(
+        task: PeeLinkTask,
+        queue: PeeLinkGitHubQueueClient,
+        deviceArtifactUploadsEnabled: Boolean
+    ): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
         val errors = JSONArray()
@@ -267,6 +277,7 @@ class PeeLinkQueueWorker(
         } else JSONArray()
         val artifactManifest = JSONArray()
         if (beforeSnapshot != null && afterSnapshot != null &&
+            deviceArtifactUploadsEnabled &&
             task.permissionManifest.optBoolean("allow_artifact_upload", false)
         ) {
             val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
