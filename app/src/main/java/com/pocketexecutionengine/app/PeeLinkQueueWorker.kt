@@ -226,6 +226,30 @@ class PeeLinkQueueWorker(
                     cached = null
                 }
                 val executionResult = cached ?: run {
+                    val securityRejection = PeeLinkTaskSecurityPolicy.rejectionReason(task)
+                    if (securityRejection != null) {
+                        val rejected = PeeLinkResult(
+                            taskId = task.taskId,
+                            status = PeeLinkStatus.FAILED,
+                            startedAt = null,
+                            completedAt = Instant.now(),
+                            executionDurationMs = 0,
+                            exitCode = null,
+                            structuredLogs = JSONArray(),
+                            errors = JSONArray().put(
+                                JSONObject().put("type", "security_policy_rejection")
+                                    .put("message", securityRejection)
+                            ),
+                            testResults = JSONArray(),
+                            changedFiles = JSONArray(),
+                            artifactManifest = JSONArray(),
+                            retryable = false
+                        )
+                        ledger.cacheResult(task.idempotencyKey, rejected)
+                        queue.publishResult(rejected, task.idempotencyKey)
+                        activity.record(task.taskId, "failed", "Task rejected by execution security policy")
+                        continue
+                    }
                     ledger.recordExecutionAttempt(task.idempotencyKey)
                     ledger.markExecutionStarted(task.idempotencyKey)
                     // Publish an observable running state before starting local execution.
@@ -308,19 +332,8 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun isSupportedTask(task: PeeLinkTask): Boolean {
-        if (task.operationType != "run_python") return false
-        if (!task.permissionManifest.optBoolean("allow_python_execution", false)) return false
-        if (task.projectReference.optString("workspace", "default") != "default") return false
-        if (task.requestedTests.length() > 0) return false
-        if (task.executionSteps.length() !in 1..MAX_STEPS) return false
-        return (0 until task.executionSteps.length()).all { index ->
-            val step = task.executionSteps.optJSONObject(index) ?: return@all false
-            if (step.optString("type") != "run_python") return@all false
-            val source = step.optString("source")
-            source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES
-        }
-    }
+    private fun isSupportedTask(task: PeeLinkTask): Boolean =
+        PeeLinkTaskSecurityPolicy.rejectionReason(task) == null
 
     private fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
         val started = Instant.now()
