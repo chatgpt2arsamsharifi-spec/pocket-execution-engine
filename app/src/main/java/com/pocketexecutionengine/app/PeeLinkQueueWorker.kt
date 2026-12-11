@@ -623,6 +623,25 @@ class PeeLinkQueueWorker(
             ListenableWorker.Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
+        } catch (error: GitHubApiException) {
+            val activity = PeeLinkQueueActivityStore(applicationContext)
+            val retryAt = error.retryAt
+            if (retryAt != null && retryAt.isAfter(Instant.now())) {
+                PeeLinkQueueScheduler.scheduleWakeAt(applicationContext, retryAt)
+                activity.record(
+                    "github-rate-limit-0001",
+                    "rate_limited",
+                    "GitHub HTTP ${error.statusCode}; next queue check scheduled for $retryAt"
+                )
+                ListenableWorker.Result.success()
+            } else {
+                activity.record(
+                    "github-api-error-0001",
+                    "worker_error",
+                    "GitHub API HTTP ${error.statusCode}; WorkManager will retry"
+                )
+                ListenableWorker.Result.retry()
+            }
         } catch (error: Exception) {
             PeeLinkQueueActivityStore(applicationContext).record(
                 "worker-error-0001",
