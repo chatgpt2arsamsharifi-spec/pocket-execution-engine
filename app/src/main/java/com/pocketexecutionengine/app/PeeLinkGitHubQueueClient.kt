@@ -113,7 +113,6 @@ class PeeLinkGitHubQueueClient(
             "/repos/$repository/git/ref/heads/$encodedBranch",
             null
         )
-        if (refResponse.statusCode == 404) return emptyList()
         requireSuccess(refResponse)
         val commitSha = JSONObject(refResponse.body)
             .optJSONObject("object")
