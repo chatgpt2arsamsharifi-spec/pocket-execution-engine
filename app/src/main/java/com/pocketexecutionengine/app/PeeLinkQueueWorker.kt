@@ -172,7 +172,7 @@ class PeeLinkQueueWorker(
                             retryable = true
                         )
                     )
-                    executeTask(task).also {
+                    executeTask(task, queue).also {
                         // Persist the completed output before attempting network publication.
                         ledger.cacheResult(task.idempotencyKey, it)
                     }
@@ -212,10 +212,17 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun executeTask(task: PeeLinkTask): PeeLinkResult {
+    private fun executeTask(task: PeeLinkTask, queue: PeeLinkGitHubQueueClient): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
         val errors = JSONArray()
+        val workspace = File(App.instance.filesDir, "pee-workspace")
+        val beforeSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace before execution"))
+            null
+        }
         var exitCode = 0
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
@@ -223,7 +230,6 @@ class PeeLinkQueueWorker(
         }
         if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
         val python = Python.getInstance()
-        val workspace = File(App.instance.filesDir, "pee-workspace")
         python.getModule("pee_runtime").callAttr("configure_workspace", workspace.absolutePath)
 
         for (index in 0 until task.executionSteps.length()) {
@@ -250,6 +256,52 @@ class PeeLinkQueueWorker(
             }
         }
 
+        val afterSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (error: Exception) {
+            errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace after execution"))
+            null
+        }
+        val changedFiles = if (beforeSnapshot != null && afterSnapshot != null) {
+            afterSnapshot.changesFrom(beforeSnapshot)
+        } else JSONArray()
+        val artifactManifest = JSONArray()
+        if (beforeSnapshot != null && afterSnapshot != null &&
+            task.permissionManifest.optBoolean("allow_artifact_upload", false)
+        ) {
+            val allowlist = task.outputRequirements.optJSONArray("include_paths") ?: JSONArray()
+            var uploadedBytes = 0
+            val changedPaths = (0 until changedFiles.length()).mapNotNull { index ->
+                changedFiles.optJSONObject(index)?.takeIf {
+                    it.optString("change") == "added" || it.optString("change") == "modified"
+                }?.optString("path")
+            }.toSet()
+            for (index in 0 until allowlist.length()) {
+                val path = allowlist.optString(index)
+                if (path !in changedPaths) continue
+                try {
+                    WorkspaceSnapshot.validateRelativePath(path)
+                    val bytes = WorkspaceSnapshot.readForUpload(
+                        workspace,
+                        path,
+                        PeeLinkGitHubQueueClient.MAX_ARTIFACT_BYTES
+                    )
+                    require(uploadedBytes + bytes.size <= MAX_ARTIFACT_TOTAL_BYTES) {
+                        "Task artifact output exceeds the 2 MiB total upload limit"
+                    }
+                    artifactManifest.put(queue.uploadArtifact(task.taskId, path, bytes))
+                    uploadedBytes += bytes.size
+                } catch (error: Exception) {
+                    errors.put(
+                        JSONObject()
+                            .put("type", "artifact_upload_error")
+                            .put("path", path.take(240))
+                            .put("message", (error.message ?: error::class.java.simpleName).take(240))
+                    )
+                }
+            }
+        }
+
         val completed = Instant.now()
         return PeeLinkResult(
             taskId = task.taskId,
@@ -261,8 +313,8 @@ class PeeLinkQueueWorker(
             structuredLogs = logs,
             errors = errors,
             testResults = JSONArray(),
-            changedFiles = JSONArray(),
-            artifactManifest = JSONArray(),
+            changedFiles = changedFiles,
+            artifactManifest = artifactManifest,
             retryable = false
         )
     }
@@ -273,5 +325,6 @@ class PeeLinkQueueWorker(
         private const val MAX_STEPS = 10
         private const val MAX_SOURCE_BYTES = 128 * 1024
         private const val MAX_LOG_CHARS = 32 * 1024
+        private const val MAX_ARTIFACT_TOTAL_BYTES = 2 * 1024 * 1024
     }
 }
