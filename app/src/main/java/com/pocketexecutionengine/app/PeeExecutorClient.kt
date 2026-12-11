@@ -45,6 +45,26 @@ object PeeExecutorClient {
                 }
             }
 
+            fun resumeFailure(error: Throwable) {
+                if (!continuation.isActive) return
+                // Cancellation can race with the active check. A competing
+                // completion is harmless here; the cancellation handler owns unbind.
+                runCatching { continuation.resumeWithException(error) }
+            }
+
+            fun resumeSession(session: PeeExecutorSession) {
+                if (!continuation.isActive) {
+                    session.close()
+                    return
+                }
+                try {
+                    continuation.resume(session)
+                } catch (_: IllegalStateException) {
+                    // Another completion or cancellation won the race.
+                    session.close()
+                }
+            }
+
             connection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
                     if (!continuation.isActive) {
@@ -52,24 +72,18 @@ object PeeExecutorClient {
                         return
                     }
                     if (binder == null) {
-                        continuation.resumeWithException(
-                            IllegalStateException("Python executor service returned no binder")
-                        )
+                        resumeFailure(IllegalStateException("Python executor service returned no binder"))
                         unbindIfReady()
                         return
                     }
                     val session = PeeExecutorSession({ unbindIfReady() }, Messenger(binder))
                     sessionRef.set(session)
-                    continuation.resume(session)
+                    resumeSession(session)
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
                     sessionRef.get()?.onDisconnected()
-                    if (continuation.isActive) {
-                        continuation.resumeWithException(
-                            IllegalStateException("Python executor process disconnected during bind")
-                        )
-                    }
+                    resumeFailure(IllegalStateException("Python executor process disconnected during bind"))
                     unbindIfReady()
                 }
             }
@@ -84,15 +98,13 @@ object PeeExecutorClient {
                 bindAccepted.set(accepted)
                 bindReturned.set(true)
                 if (unbindRequested.get()) unbindIfReady()
-                if (!accepted && continuation.isActive) {
-                    continuation.resumeWithException(
-                        IllegalStateException("Could not bind to Python executor service")
-                    )
+                if (!accepted) {
+                    resumeFailure(IllegalStateException("Could not bind to Python executor service"))
                 }
             } catch (error: Exception) {
                 bindReturned.set(true)
                 bindAccepted.set(false)
-                if (continuation.isActive) continuation.resumeWithException(error)
+                resumeFailure(error)
             }
         }
     }
