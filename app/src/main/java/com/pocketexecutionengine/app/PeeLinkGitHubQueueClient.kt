@@ -535,6 +535,28 @@ class PeeLinkGitHubQueueClient(
             .put("commit_sha", commit)
     }
 
+    /**
+     * Downloads a Task input from its fixed, Task-scoped repository namespace.
+     * The manifest cannot supply an arbitrary repository path.
+     */
+    fun downloadInputFile(taskId: String, relativePath: String, maxBytes: Int): ByteArray {
+        validateTaskId(taskId)
+        WorkspaceSnapshot.validateRelativePath(relativePath)
+        require(maxBytes in 1..PeeLinkInputManifest.MAX_FILE_BYTES) {
+            "Input download size limit is invalid"
+        }
+        val repositoryPath = "bridge/v1/inputs/$taskId/$relativePath"
+        val file = readFile(repositoryPath)
+            ?: throw IllegalStateException("Task input is missing from the repository: $relativePath")
+        val encoded = file.optString("content")
+        require(encoded.length <= maxBytes * 2) { "Encoded Task input exceeds the download limit" }
+        val bytes = Base64Wire.decode(encoded)
+        require(bytes.isNotEmpty() && bytes.size <= maxBytes) {
+            "Task input is empty or exceeds the download limit"
+        }
+        return bytes
+    }
+
     private fun readFile(relativePath: String): JSONObject? {
         val response = transport.execute(
             "GET",
