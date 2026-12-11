@@ -291,6 +291,18 @@ class PeeLinkQueueWorker(
                         ledger.clearExecutionStarted(task.idempotencyKey)
                     }
                 }
+                if (executionResult.status == PeeLinkStatus.NEEDS_APPROVAL) {
+                    // A cached interrupted execution is unresolved, not complete.
+                    // Publish it without completing the idempotency key so an owner
+                    // can later authorize a deliberate recovery path.
+                    queue.publishResult(executionResult)
+                    activity.record(
+                        task.taskId,
+                        "needs_approval",
+                        "Execution outcome is ambiguous; owner review is required before any rerun"
+                    )
+                    continue
+                }
                 if (executionResult.status == PeeLinkStatus.CANCELLED) {
                     queue.publishResult(executionResult, task.idempotencyKey)
                     activity.record(task.taskId, "cancelled", "Task stopped after owner cancellation request")
