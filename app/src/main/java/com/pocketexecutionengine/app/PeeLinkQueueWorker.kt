@@ -127,7 +127,7 @@ object PeeLinkQueueScheduler {
         if (existingAt != null && existingAt.isAfter(now) && !wakeAt.isBefore(existingAt)) return
 
         prefs.getString("queue_wake_name", null)?.let { WorkManager.getInstance(context).cancelUniqueWork(it) }
-        val wakeName = UNIQUE_WAKE_PREFIX + wakeAt.toEpochMilli()
+        val wakeName = UNIQUE_WAKE_PREFIX + wakeAt.toEpochMilli() + "-" + UUID.randomUUID()
         val delayMillis = java.time.Duration.between(now, wakeAt).toMillis().coerceAtLeast(1_000L)
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
             .addTag(EXECUTION_WORK_TAG)
@@ -444,11 +444,14 @@ class PeeLinkQueueWorker(
                     if (!decision.shouldRetry) {
                         val terminal = cached.copy(retryable = false)
                         ledger.cacheResult(task.idempotencyKey, terminal)
-                        queue.publishResult(terminal)
+                        ledger.clearRetryAt(task.idempotencyKey)
+                        queue.publishResult(terminal, task.idempotencyKey)
                         activity.record(task.taskId, "failed", "Retry stopped: " + decision.terminalReason)
                         continue
                     }
-                    val dueAt = ledger.retryAt(task.idempotencyKey) ?: decision.nextAttemptAt!!
+                    val storedRetryAt = ledger.retryAt(task.idempotencyKey)
+                    val dueAt = storedRetryAt ?: decision.nextAttemptAt!!
+                    if (storedRetryAt == null) ledger.setRetryAt(task.idempotencyKey, dueAt)
                     if (!PeeLinkRetryPolicy.isDue(dueAt, Instant.now())) {
                         val delay = java.time.Duration.between(Instant.now(), dueAt).seconds.coerceAtLeast(1)
                         activity.record(task.taskId, "retry_wait", "Retry scheduled in " + delay + "s")

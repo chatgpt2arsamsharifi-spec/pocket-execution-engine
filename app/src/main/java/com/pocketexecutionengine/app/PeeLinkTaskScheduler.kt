@@ -11,11 +11,10 @@ object PeeLinkTaskScheduler {
         tasks: List<PeeLinkTask>,
         retryAtByTaskId: Map<String, Instant>,
         now: Instant
-    ): Instant? = sequence {
-        tasks.mapNotNull { it.notBefore?.takeIf { at -> at.isAfter(now) } }.forEach { yield(it) }
-        tasks.mapNotNull { retryAtByTaskId[it.taskId]?.takeIf { at -> at.isAfter(now) } }
-            .forEach { yield(it) }
-    }.minOrNull()
+    ): Instant? = (
+        tasks.mapNotNull { it.notBefore?.takeIf { at -> at.isAfter(now) } } +
+            tasks.mapNotNull { retryAtByTaskId[it.taskId]?.takeIf { at -> at.isAfter(now) } }
+        ).minOrNull()
 
     fun orderEligible(
         tasks: List<PeeLinkTask>,
