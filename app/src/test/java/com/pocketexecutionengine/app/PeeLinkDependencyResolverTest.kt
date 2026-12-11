@@ -26,6 +26,11 @@ class PeeLinkDependencyResolverTest {
         dependsOn = JSONArray().apply { dependencies.forEach { put(it) } }
     )
 
+    private fun graphTask(id: String, vararg dependencies: String) = task(*dependencies).copy(
+        taskId = id,
+        idempotencyKey = "idem-$id"
+    )
+
     private fun result(
         taskId: String,
         status: PeeLinkStatus,
@@ -94,6 +99,66 @@ class PeeLinkDependencyResolverTest {
         }
         assertEquals(PeeLinkDependencyState.BLOCKED, report.state)
         assertEquals(listOf("task-cancelled-0001", "task-failed-0001"), report.blockedBy)
+    }
+
+
+    @Test
+    fun detectsTwoTaskDependencyCycle() {
+        val tasks = listOf(
+            graphTask("task-cycle-a-0001", "task-cycle-b-0001"),
+            graphTask("task-cycle-b-0001", "task-cycle-a-0001")
+        )
+        assertEquals(
+            setOf("task-cycle-a-0001", "task-cycle-b-0001"),
+            PeeLinkDependencyResolver.findCyclicTaskIds(tasks)
+        )
+    }
+
+    @Test
+    fun detectsCycleMembersButNotDownstreamTasks() {
+        val tasks = listOf(
+            graphTask("task-cycle-a-0001", "task-cycle-b-0001"),
+            graphTask("task-cycle-b-0001", "task-cycle-c-0001"),
+            graphTask("task-cycle-c-0001", "task-cycle-a-0001"),
+            graphTask("task-downstream-0001", "task-cycle-a-0001"),
+            graphTask("task-independent-0001", "task-not-in-inbox-0001")
+        )
+        assertEquals(
+            setOf("task-cycle-a-0001", "task-cycle-b-0001", "task-cycle-c-0001"),
+            PeeLinkDependencyResolver.findCyclicTaskIds(tasks)
+        )
+    }
+
+    @Test
+    fun detectsSeparateCyclesWithoutConflatingAcyclicTasks() {
+        val tasks = listOf(
+            graphTask("task-cycle-a-0001", "task-cycle-b-0001"),
+            graphTask("task-cycle-b-0001", "task-cycle-a-0001"),
+            graphTask("task-cycle-c-0001", "task-cycle-d-0001"),
+            graphTask("task-cycle-d-0001", "task-cycle-c-0001"),
+            graphTask("task-acyclic-0001")
+        )
+        assertEquals(
+            setOf(
+                "task-cycle-a-0001", "task-cycle-b-0001",
+                "task-cycle-c-0001", "task-cycle-d-0001"
+            ),
+            PeeLinkDependencyResolver.findCyclicTaskIds(tasks)
+        )
+    }
+
+    @Test
+    fun longDependencyChainDoesNotUseRecursiveCallStack() {
+        val count = 3_000
+        val tasks = (0 until count).map { index ->
+            val id = "task-chain-${index.toString().padStart(4, '0')}"
+            if (index == count - 1) graphTask(id)
+            else graphTask(
+                id,
+                "task-chain-${(index + 1).toString().padStart(4, '0')}"
+            )
+        }
+        assertEquals(emptySet<String>(), PeeLinkDependencyResolver.findCyclicTaskIds(tasks))
     }
 
     @Test
