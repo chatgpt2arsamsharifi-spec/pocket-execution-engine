@@ -127,6 +127,93 @@ class PeeLinkGitHubQueueClient(
         return control.optString("action") == "cancel"
     }
 
+    /**
+     * Creates an explicit one-time approval for rerunning a Task whose prior
+     * execution outcome is ambiguous. A consumed approval may be replaced;
+     * pending approvals and cancellation markers may not be overwritten.
+     */
+    fun createRerunApproval(taskId: String): String {
+        validateTaskId(taskId)
+        val path = "bridge/v1/control/$taskId.json"
+        val existing = readFile(path)
+        var existingSha: String? = null
+        if (existing != null) {
+            val current = JSONObject(decodeContent(existing))
+            require(current.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+                "Unsupported PEE Link control protocol version"
+            }
+            require(current.optString("task_id") == taskId) {
+                "Control Task ID does not match its repository path"
+            }
+            require(current.optString("action") == "approval_consumed") {
+                "A control request already exists; it must be consumed before another approval"
+            }
+            existingSha = existing.optString("sha").takeIf { it.isNotBlank() && it != "null" }
+                ?: throw IllegalStateException("Consumed approval has no Git blob SHA")
+        }
+        val approvalId = java.util.UUID.randomUUID().toString()
+        val marker = JSONObject()
+            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
+            .put("task_id", taskId)
+            .put("action", "approve_rerun")
+            .put("approval_id", approvalId)
+            .put("approved_at", clock().toString())
+        val response = putFile(
+            relativePath = path,
+            content = marker.toString(),
+            sha = existingSha,
+            message = "PEE Link: approve one rerun for $taskId"
+        )
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Could not create one-time rerun approval: HTTP ${response.statusCode}"
+        }
+        return approvalId
+    }
+
+    /**
+     * Atomically consumes a pending one-time rerun approval by replacing its
+     * GitHub control file using the current blob SHA. A consumed marker cannot
+     * authorize another attempt.
+     */
+    fun consumeRerunApproval(taskId: String): Boolean {
+        validateTaskId(taskId)
+        val path = "bridge/v1/control/$taskId.json"
+        val existing = readFile(path) ?: return false
+        val marker = JSONObject(decodeContent(existing))
+        require(marker.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link control protocol version"
+        }
+        require(marker.optString("task_id") == taskId) {
+            "Control Task ID does not match its repository path"
+        }
+        if (marker.optString("action") != "approve_rerun") return false
+        val approvalId = marker.optString("approval_id")
+        require(approvalId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Rerun approval ID is malformed"
+        }
+        Instant.parse(marker.getString("approved_at"))
+        val sha = existing.optString("sha").takeIf { it.isNotBlank() && it != "null" }
+            ?: throw IllegalStateException("Pending approval has no Git blob SHA")
+        val consumed = JSONObject(marker.toString())
+            .put("action", "approval_consumed")
+            .put("consumed_at", clock().toString())
+        val response = putFile(
+            relativePath = path,
+            content = consumed.toString(),
+            sha = sha,
+            message = "PEE Link: consume rerun approval for $taskId"
+        )
+        if (response.statusCode == 409 || response.statusCode == 422) return false
+        require(response.statusCode == 200) {
+            "Could not consume one-time rerun approval: HTTP ${response.statusCode}"
+        }
+        return true
+    }
+
+    private fun validateTaskId(taskId: String) {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+    }
+
     /** Reads one published Result, returning null until the Task has a Result file. */
     fun readResult(taskId: String): PeeLinkResult? {
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
