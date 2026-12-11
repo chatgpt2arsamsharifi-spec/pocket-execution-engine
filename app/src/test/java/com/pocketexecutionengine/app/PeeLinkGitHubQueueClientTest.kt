@@ -1159,6 +1159,7 @@ class PeeLinkGitHubQueueClientTest {
             )
             GitHubHttpResponse(200, JSONObject()
                 .put("encoding", "base64")
+                .put("size", bytes.size)
                 .put("content", Base64Wire.encode(bytes).chunked(4).joinToString("\n"))
                 .toString())
         }
@@ -1174,6 +1175,7 @@ class PeeLinkGitHubQueueClientTest {
         val transport = FakeTransport { _, _, _ ->
             GitHubHttpResponse(200, JSONObject()
                 .put("encoding", "base64")
+                .put("size", bytes.size)
                 .put("content", Base64Wire.encode(bytes))
                 .toString())
         }
@@ -1212,6 +1214,7 @@ class PeeLinkGitHubQueueClientTest {
         val oversized = FakeTransport { _, _, _ ->
             GitHubHttpResponse(200, JSONObject()
                 .put("encoding", "base64")
+                .put("size", tooLargeBytes.size)
                 .put("content", Base64Wire.encode(tooLargeBytes))
                 .toString())
         }
