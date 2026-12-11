@@ -196,46 +196,64 @@ class GitHubActionsClient(
     fun getRunJobs(repository: String, runId: Long): List<GitHubWorkflowJob> {
         validateRepository(repository)
         require(runId > 0) { "Invalid workflow run ID" }
-        val response = transport.execute("GET", "/repos/$repository/actions/runs/$runId/jobs?per_page=100", null)
-        requireSuccess(response)
-        val jobs = JSONObject(response.body).optJSONArray("jobs") ?: JSONArray()
-        return (0 until jobs.length()).mapNotNull { index ->
-            val item = jobs.optJSONObject(index) ?: return@mapNotNull null
-            val stepsJson = item.optJSONArray("steps") ?: JSONArray()
-            val steps = (0 until stepsJson.length()).mapNotNull { stepIndex ->
-                val step = stepsJson.optJSONObject(stepIndex) ?: return@mapNotNull null
-                GitHubWorkflowStep(
-                    name = step.optString("name"),
-                    status = step.optString("status"),
-                    conclusion = step.optString("conclusion").takeUnless { it == "null" || it.isBlank() }
+        val result = mutableListOf<GitHubWorkflowJob>()
+        for (page in 1..MAX_DISCOVERY_PAGES) {
+            val response = transport.execute(
+                "GET",
+                "/repos/$repository/actions/runs/$runId/jobs?per_page=$PAGE_SIZE&page=$page",
+                null
+            )
+            requireSuccess(response)
+            val jobs = JSONObject(response.body).optJSONArray("jobs") ?: JSONArray()
+            for (index in 0 until jobs.length()) {
+                val item = jobs.optJSONObject(index) ?: continue
+                val stepsJson = item.optJSONArray("steps") ?: JSONArray()
+                val steps = (0 until stepsJson.length()).mapNotNull { stepIndex ->
+                    val step = stepsJson.optJSONObject(stepIndex) ?: return@mapNotNull null
+                    GitHubWorkflowStep(
+                        name = step.optString("name"),
+                        status = step.optString("status"),
+                        conclusion = step.optString("conclusion").takeUnless { it == "null" || it.isBlank() }
+                    )
+                }
+                result += GitHubWorkflowJob(
+                    id = item.optLong("id"),
+                    name = item.optString("name"),
+                    status = item.optString("status"),
+                    conclusion = item.optString("conclusion").takeUnless { it == "null" || it.isBlank() },
+                    steps = steps
                 )
             }
-            GitHubWorkflowJob(
-                id = item.optLong("id"),
-                name = item.optString("name"),
-                status = item.optString("status"),
-                conclusion = item.optString("conclusion").takeUnless { it == "null" || it.isBlank() },
-                steps = steps
-            )
+            if (jobs.length() < PAGE_SIZE) return result
         }
+        throw IllegalStateException("Workflow job discovery reached the safety limit of ${MAX_DISCOVERY_PAGES * PAGE_SIZE} entries")
     }
 
     fun getRunArtifacts(repository: String, runId: Long): List<GitHubArtifact> {
         validateRepository(repository)
         require(runId > 0) { "Invalid workflow run ID" }
-        val response = transport.execute("GET", "/repos/$repository/actions/runs/$runId/artifacts?per_page=100", null)
-        requireSuccess(response)
-        val artifacts = JSONObject(response.body).optJSONArray("artifacts") ?: JSONArray()
-        return (0 until artifacts.length()).mapNotNull { index ->
-            val item = artifacts.optJSONObject(index) ?: return@mapNotNull null
-            GitHubArtifact(
-                id = item.optLong("id"),
-                name = item.optString("name"),
-                sizeInBytes = item.optLong("size_in_bytes"),
-                expired = item.optBoolean("expired"),
-                archiveDownloadUrl = item.optString("archive_download_url")
+        val result = mutableListOf<GitHubArtifact>()
+        for (page in 1..MAX_DISCOVERY_PAGES) {
+            val response = transport.execute(
+                "GET",
+                "/repos/$repository/actions/runs/$runId/artifacts?per_page=$PAGE_SIZE&page=$page",
+                null
             )
+            requireSuccess(response)
+            val artifacts = JSONObject(response.body).optJSONArray("artifacts") ?: JSONArray()
+            for (index in 0 until artifacts.length()) {
+                val item = artifacts.optJSONObject(index) ?: continue
+                result += GitHubArtifact(
+                    id = item.optLong("id"),
+                    name = item.optString("name"),
+                    sizeInBytes = item.optLong("size_in_bytes"),
+                    expired = item.optBoolean("expired"),
+                    archiveDownloadUrl = item.optString("archive_download_url")
+                )
+            }
+            if (artifacts.length() < PAGE_SIZE) return result
         }
+        throw IllegalStateException("Workflow artifact discovery reached the safety limit of ${MAX_DISCOVERY_PAGES * PAGE_SIZE} entries")
     }
 
     private fun requireSuccess(response: GitHubHttpResponse) {
