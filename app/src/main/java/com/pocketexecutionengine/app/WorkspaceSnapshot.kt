@@ -56,10 +56,10 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                     if (!child.isFile || isSensitiveName(child.name)) return@forEach
                     val relative = if (relativeDirectory.isEmpty()) child.name else "${relativeDirectory}/${child.name}"
                     require(files.size < MAX_FILES) { "Workspace snapshot exceeds $MAX_FILES files" }
-                    val length = child.length()
-                    require(length >= 0 && scannedBytes + length <= MAX_SCANNED_BYTES) { "Workspace snapshot exceeds the 25 MiB scan limit" }
-                    scannedBytes += length
-                    files[relative] = WorkspaceFileRecord(relative, length, child.sha256())
+                    val remainingBudget = MAX_SCANNED_BYTES - scannedBytes
+                    val (actualSize, digest) = child.sha256(remainingBudget)
+                    scannedBytes += actualSize
+                    files[relative] = WorkspaceFileRecord(relative, actualSize, digest)
                 }
             }
 
@@ -77,9 +77,17 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
             require(!isSensitiveName(target.name)) { "Sensitive-looking output filename is not eligible" }
             require(target.length() in 1..maxBytes.toLong()) { "Output file is empty or exceeds the upload limit" }
             return FileInputStream(target).use { input ->
-                val bytes = input.readBytes()
-                require(bytes.size <= maxBytes) { "Output file exceeds the upload limit" }
-                bytes
+                val output = java.io.ByteArrayOutputStream(minOf(maxBytes, target.length().toInt()))
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    require(total + count <= maxBytes) { "Output file exceeds the upload limit" }
+                    output.write(buffer, 0, count)
+                    total += count
+                }
+                output.toByteArray()
             }
         }
 
@@ -107,17 +115,20 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                 (!canonicalFile.path.startsWith(root.path + File.separator) && canonicalFile != root)
         } catch (_: Exception) { true }
 
-        private fun File.sha256(): String {
+        private fun File.sha256(maxBytes: Long): Pair<Long, String> {
             val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             FileInputStream(this).use { input ->
                 val buffer = ByteArray(8192)
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
+                    require(total + count <= maxBytes) { "Workspace snapshot exceeds the 25 MiB scan limit" }
                     digest.update(buffer, 0, count)
+                    total += count
                 }
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            return total to digest.digest().joinToString("") { "%02x".format(it) }
         }
     }
 }
