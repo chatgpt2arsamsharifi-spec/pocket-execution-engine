@@ -75,7 +75,7 @@ class PeeLinkQueueActivityStore(context: Context) {
         private const val MAX_ENTRIES = 20
         private const val MAX_DETAIL_CHARS = 240
         private val ALLOWED_STATUSES = setOf(
-            "queued", "claimed", "running", "completed", "failed", "worker_error"
+            "queued", "claimed", "running", "retry_wait", "completed", "failed", "worker_error"
         )
     }
 }
