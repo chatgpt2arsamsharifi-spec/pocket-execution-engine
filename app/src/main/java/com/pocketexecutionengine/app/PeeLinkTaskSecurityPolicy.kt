@@ -15,14 +15,16 @@ object PeeLinkTaskSecurityPolicy {
         "allow_python_execution",
         "allow_artifact_upload",
         "allow_workspace_read",
-        "allow_workspace_write"
+        "allow_workspace_write",
+        "allow_input_download"
     )
 
     fun rejectionReason(
         task: PeeLinkTask,
         now: Instant = Instant.now(),
         deviceWorkspaceOperationsEnabled: Boolean = false,
-        devicePythonExecutionEnabled: Boolean = false
+        devicePythonExecutionEnabled: Boolean = false,
+        deviceInputDownloadsEnabled: Boolean = false
     ): String? {
         if (task.operationType !in setOf("run_python", "workspace")) return "Unsupported operation type"
         if (!task.expiresAt.isAfter(now)) return "Task has expired"
@@ -47,6 +49,20 @@ object PeeLinkTaskSecurityPolicy {
             return "Task targets an unsupported workspace"
         }
         if (task.requestedTests.length() != 0) return "Requested test suites are not supported"
+
+        val inputFiles = try {
+            PeeLinkInputManifest.parse(task.inputManifest)
+        } catch (error: Exception) {
+            return "Invalid input manifest: ${error.message ?: "unsupported structure"}"
+        }
+        if (inputFiles.isNotEmpty()) {
+            if (!deviceInputDownloadsEnabled) {
+                return "Task input downloads are disabled on this device"
+            }
+            if (task.permissionManifest.opt("allow_input_download") != true) {
+                return "Input download permission was not explicitly granted as a boolean"
+            }
+        }
 
         return when (task.operationType) {
             "run_python" -> validatePythonTask(task, devicePythonExecutionEnabled)
