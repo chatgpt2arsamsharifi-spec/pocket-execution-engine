@@ -335,11 +335,13 @@ class PeeLinkQueueWorker(
 
     private suspend fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
         val started = Instant.now()
+        val executionBudget = PeeLinkExecutionBudget(MAX_TASK_EXECUTION_MILLIS)
         val logs = JSONArray()
         val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
         var exitCode = 0
         var cancelled = false
+        var taskTimedOut = false
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
@@ -352,6 +354,15 @@ class PeeLinkQueueWorker(
         }
 
         for (index in 0 until task.executionSteps.length()) {
+            if (executionBudget.isExpired()) {
+                taskTimedOut = true
+                exitCode = TASK_TIMEOUT_EXIT_CODE
+                errors.put(
+                    JSONObject().put("type", "task_timeout")
+                        .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+                )
+                break
+            }
             if (cancellationRequested()) {
                 cancelled = true
                 errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
@@ -501,6 +512,9 @@ class PeeLinkQueueWorker(
         private const val MAX_STEPS = 10
         private const val MAX_SOURCE_BYTES = 128 * 1024
         private const val MAX_STEP_TIMEOUT_SECONDS = 120
+        // Keep task execution comfortably below WorkManager's ten-minute worker limit.
+        private const val MAX_TASK_EXECUTION_MILLIS = 7 * 60 * 1_000L
+        private const val TASK_TIMEOUT_EXIT_CODE = 124
         private const val MAX_LOG_CHARS = 32 * 1024
         private const val MAX_ARTIFACT_TOTAL_BYTES = 2 * 1024 * 1024
         private const val MAX_ARTIFACT_PATHS = 20
