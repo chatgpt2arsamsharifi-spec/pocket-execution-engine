@@ -1,0 +1,178 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class PeeLinkWorkspaceOperationExecutorTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private fun permissions(read: Boolean = true, write: Boolean = false) =
+        JSONObject()
+            .put("allow_workspace_read", read)
+            .put("allow_workspace_write", write)
+
+    private fun step(type: String, path: String, extra: JSONObject = JSONObject()) =
+        JSONObject(extra.toString()).put("type", type).put("path", path)
+
+    @Test fun listsOnlySafeDirectChildrenInStableOrder() {
+        val root = temporary.newFolder("workspace")
+        File(root, "z.txt").writeText("z")
+        File(root, "a.txt").writeText("a")
+        File(root, ".env").writeText("secret")
+        File(root, "build").mkdir()
+
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("list_files", "")),
+            permissions()
+        )
+
+        assertEquals(0, result.exitCode)
+        val entries = result.structuredLogs.getJSONObject(0).getJSONArray("entries")
+        assertEquals(2, entries.length())
+        assertEquals("a.txt", entries.getJSONObject(0).getString("name"))
+        assertEquals("z.txt", entries.getJSONObject(1).getString("name"))
+    }
+
+    @Test fun readsUtf8FileAndReturnsDigest() {
+        val root = temporary.newFolder("workspace")
+        File(root, "hello.txt").writeText("سلام PEE", Charsets.UTF_8)
+
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("read_file", "hello.txt")),
+            permissions()
+        )
+
+        assertEquals(0, result.exitCode)
+        val log = result.structuredLogs.getJSONObject(0)
+        assertEquals("سلام PEE", log.getString("content"))
+        assertEquals(64, log.getString("sha256").length)
+    }
+
+    @Test fun createsNewFileAndParentDirectoriesWithWriteGrant() {
+        val root = temporary.newFolder("workspace")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(
+                step("write_file", "src/main/hello.py", JSONObject().put("content", "print('PEE')").put("overwrite", false))
+            ),
+            permissions(read = false, write = true)
+        )
+
+        assertEquals(0, result.exitCode)
+        assertEquals("print('PEE')", File(root, "src/main/hello.py").readText())
+        assertEquals("added", result.structuredLogs.getJSONObject(0).getString("change"))
+    }
+
+    @Test fun refusesOverwriteUnlessExplicitlyGrantedByStep() {
+        val root = temporary.newFolder("workspace")
+        val target = File(root, "existing.txt")
+        target.writeText("original")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("write_file", "existing.txt", JSONObject().put("content", "replacement").put("overwrite", false))),
+            permissions(read = false, write = true)
+        )
+
+        assertEquals(1, result.exitCode)
+        assertEquals("original", target.readText())
+    }
+
+    @Test fun overwritesOnlyWhenExplicitBooleanIsTrue() {
+        val root = temporary.newFolder("workspace")
+        val target = File(root, "existing.txt")
+        target.writeText("original")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("write_file", "existing.txt", JSONObject().put("content", "replacement").put("overwrite", true))),
+            permissions(read = false, write = true)
+        )
+
+        assertEquals(0, result.exitCode)
+        assertEquals("replacement", target.readText())
+        assertEquals("modified", result.structuredLogs.getJSONObject(0).getString("change"))
+    }
+
+    @Test fun readAndWriteNeedSeparateExplicitPermissions() {
+        val root = temporary.newFolder("workspace")
+        File(root, "input.txt").writeText("data")
+        val readDenied = PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(step("read_file", "input.txt")), permissions(read = false)
+        )
+        val writeDenied = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("write_file", "out.txt", JSONObject().put("content", "x").put("overwrite", false))),
+            permissions(read = true, write = false)
+        )
+        assertEquals(1, readDenied.exitCode)
+        assertEquals(1, writeDenied.exitCode)
+        assertFalse(File(root, "out.txt").exists())
+    }
+
+    @Test fun rejectsTraversalAndSensitivePaths() {
+        val root = temporary.newFolder("workspace")
+        val traversal = PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(step("read_file", "../private.txt")), permissions()
+        )
+        val sensitive = PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(step("read_file", ".env")), permissions()
+        )
+        assertEquals(1, traversal.exitCode)
+        assertEquals(1, sensitive.exitCode)
+    }
+
+    @Test fun rejectsUnknownFieldsAndUnsupportedDeleteOperation() {
+        val root = temporary.newFolder("workspace")
+        val unknown = step("read_file", "a.txt").put("outside_path", "/sdcard")
+        val delete = step("delete_file", "a.txt")
+        assertEquals(1, PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(unknown), permissions()
+        ).exitCode)
+        assertEquals(1, PeeLinkWorkspaceOperationExecutor.execute(
+            root, JSONArray().put(delete), permissions()
+        ).exitCode)
+    }
+
+    @Test fun enforcesTotalReadAndWriteBudgets() {
+        val root = temporary.newFolder("workspace")
+        File(root, "a.txt").writeText("a".repeat(PeeLinkWorkspaceOperationExecutor.MAX_READ_BYTES))
+        File(root, "b.txt").writeText("b".repeat(PeeLinkWorkspaceOperationExecutor.MAX_READ_BYTES))
+        val read = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("read_file", "a.txt")).put(step("read_file", "b.txt")),
+            permissions()
+        )
+        val large = "x".repeat(PeeLinkWorkspaceOperationExecutor.MAX_WRITE_BYTES)
+        val write = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray()
+                .put(step("write_file", "a.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "b.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "c.bin", JSONObject().put("content", large).put("overwrite", false))),
+            permissions(read = false, write = true)
+        )
+        assertEquals(1, read.exitCode)
+        assertEquals(1, write.exitCode)
+        assertFalse(File(root, "c.bin").exists())
+    }
+
+    @Test fun checksCancellationBetweenOperations() {
+        val root = temporary.newFolder("workspace")
+        File(root, "a.txt").writeText("a")
+        var checks = 0
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(step("read_file", "a.txt")).put(step("read_file", "a.txt")),
+            permissions(),
+            cancellationRequested = { ++checks >= 2 }
+        )
+        assertTrue(result.cancelled)
+        assertEquals(1, result.structuredLogs.length())
+    }
+}
