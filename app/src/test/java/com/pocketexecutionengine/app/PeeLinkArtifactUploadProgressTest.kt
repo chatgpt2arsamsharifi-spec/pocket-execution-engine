@@ -50,6 +50,22 @@ class PeeLinkArtifactUploadProgressTest {
     }
 
     @Test
+    fun replacesExistingManifestEntryForTheSamePath() {
+        val progress = PeeLinkArtifactUploadProgress(initialResult()) { }
+        progress.recordArtifact(
+            JSONObject().put("path", "out/a.bin").put("sha256", "old").put("size_bytes", 100)
+        )
+        progress.recordArtifact(
+            JSONObject().put("path", "out/a.bin").put("sha256", "new").put("size_bytes", 250)
+        )
+
+        val manifest = progress.result().artifactManifest
+        assertEquals(1, manifest.length())
+        assertEquals("new", manifest.getJSONObject(0).getString("sha256"))
+        assertEquals(250, progress.uploadedBytes())
+    }
+
+    @Test
     fun uploadedByteCountIncludesArtifactsFromEarlierAttempts() {
         val progress = PeeLinkArtifactUploadProgress(initialResult()) { }
         progress.recordArtifact(
