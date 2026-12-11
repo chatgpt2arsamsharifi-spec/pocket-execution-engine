@@ -88,6 +88,8 @@ The Android app now includes a WorkManager-backed queue consumer:
 - Completed results are cached locally before upload, and publication retries reuse the cached result instead of re-running code.
 - A claim marker plus the `running` Result does not guarantee exactly-once execution. If the process dies after code side effects but before the completed Result is cached, a retry may execute the Task again.
 - One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
+- The app keeps a bounded local activity journal (latest 20 entries) with Task ID, lifecycle status, timestamp, and a short operational detail. It never stores Task source code or credentials in this journal.
+- The build panel refreshes this local activity view while visible, showing discovered, claimed, running, completed, failed, and worker-error states. This is a local device journal, not a server-side queue dashboard; it is refreshed from app-private preferences.
 
 **Execution security boundary:** Python execution is not an OS sandbox. Remote Python code runs with the PEE application's Android permissions and may access the app-private workspace and any capabilities available to the app, including network access. The feature is off by default and must only be enabled for a repository and task author the device owner trusts. The permission manifest is an additional per-task gate, not a substitute for the device-level opt-in.
 
