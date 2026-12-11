@@ -396,12 +396,26 @@ class PeeLinkQueueWorker(
                     )
                     break
                 }
-                val stepTimeoutSeconds = ((remainingMillis + 999L) / 1_000L)
+                val wholeSecondsRemaining = remainingMillis / 1_000L
+                if (wholeSecondsRemaining < 1L) {
+                    exitCode = TASK_TIMEOUT_EXIT_CODE
+                    errors.put(
+                        JSONObject().put("type", "task_timeout")
+                            .put("message", "Task has less than one second remaining in its total execution budget")
+                    )
+                    break
+                }
+                val stepTimeoutSeconds = wholeSecondsRemaining
                     .coerceAtMost(MAX_STEP_TIMEOUT_SECONDS.toLong())
-                    .coerceAtLeast(1L)
                     .toInt()
                 val response = kotlinx.coroutines.withTimeoutOrNull(remainingMillis) {
-                    JSONObject(executorSession.execute(source, stepTimeoutSeconds))
+                    JSONObject(
+                        executorSession.execute(
+                            source,
+                            timeoutSeconds = stepTimeoutSeconds,
+                            hardDeadlineMillis = remainingMillis
+                        )
+                    )
                 }
                 if (response == null || executionBudget.isExpired()) {
                     exitCode = TASK_TIMEOUT_EXIT_CODE
