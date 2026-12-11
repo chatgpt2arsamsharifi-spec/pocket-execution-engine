@@ -70,7 +70,11 @@ data class GitHubBranch(
     val commitSha: String
 )
 
-data class GitHubHttpResponse(val statusCode: Int, val body: String)
+data class GitHubHttpResponse(
+    val statusCode: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap()
+)
 
 fun interface GitHubHttpTransport {
     fun execute(method: String, path: String, body: String?): GitHubHttpResponse
@@ -155,7 +159,11 @@ class GitHubActionsClient(
         val requestId = JSONObject(payload).getJSONObject("inputs").getString("request_id")
         val response = transport.execute("POST", path, payload)
         if (response.statusCode != 204) {
-            throw GitHubApiException(response.statusCode, response.body)
+            throw GitHubApiException(
+                response.statusCode,
+                response.body,
+                GitHubTransportRetryPolicy.rateLimitRetryAt(response.statusCode, response.headers, response.body)
+            )
         }
         return WorkflowDispatchReceipt(Instant.now(), repository, branch, operation, requestId)
     }
@@ -294,8 +302,11 @@ class GitHubActionsClient(
         URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }
 
-class GitHubApiException(val statusCode: Int, responseBody: String) :
-    IllegalStateException("GitHub API request failed (HTTP $statusCode): ${responseBody.take(500)}")
+class GitHubApiException(
+    val statusCode: Int,
+    responseBody: String,
+    val retryAt: Instant? = null
+) : IllegalStateException("GitHub API request failed (HTTP $statusCode): ${responseBody.take(500)}")
 
 internal class UrlConnectionGitHubTransport(
     private val tokenProvider: () -> String
@@ -303,6 +314,42 @@ internal class UrlConnectionGitHubTransport(
     override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
         val token = tokenProvider().trim()
         require(token.isNotEmpty()) { "GitHub authorization is not configured" }
+
+        var attempt = 1
+        while (true) {
+            try {
+                val response = executeOnce(method, path, body, token)
+                val decision = GitHubTransportRetryPolicy.decide(
+                    method = method,
+                    statusCode = response.statusCode,
+                    headers = response.headers,
+                    responseBody = response.body,
+                    attempt = attempt
+                )
+                if (!decision.shouldRetry) return response
+                sleepBeforeRetry(decision.delayMillis)
+            } catch (error: java.io.IOException) {
+                val decision = GitHubTransportRetryPolicy.decide(
+                    method = method,
+                    statusCode = null,
+                    headers = emptyMap(),
+                    responseBody = "",
+                    attempt = attempt,
+                    ioFailure = true
+                )
+                if (!decision.shouldRetry) throw error
+                sleepBeforeRetry(decision.delayMillis)
+            }
+            attempt += 1
+        }
+    }
+
+    private fun executeOnce(
+        method: String,
+        path: String,
+        body: String?,
+        token: String
+    ): GitHubHttpResponse {
         val connection = (URL("https://api.github.com$path").openConnection() as HttpURLConnection)
         try {
             connection.requestMethod = method
@@ -321,9 +368,23 @@ internal class UrlConnectionGitHubTransport(
             val responseBody = stream?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { it.readText() }
             } ?: ""
-            return GitHubHttpResponse(status, responseBody)
+            val headers = connection.headerFields.entries.mapNotNull { entry ->
+                entry.key?.let { key ->
+                    key.lowercase(java.util.Locale.ROOT) to entry.value.joinToString(",")
+                }
+            }.toMap()
+            return GitHubHttpResponse(status, responseBody, headers)
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private fun sleepBeforeRetry(delayMillis: Long) {
+        try {
+            Thread.sleep(delayMillis)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IllegalStateException("GitHub request retry was interrupted", interrupted)
         }
     }
 }
