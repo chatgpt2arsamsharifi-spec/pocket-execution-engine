@@ -110,6 +110,20 @@ class PeeLinkGitHubQueueClient(
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
     }
 
+    /** Reads an explicit owner-issued cancellation marker. */
+    fun isCancellationRequested(taskId: String): Boolean {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+        val file = readFile("bridge/v1/control/$taskId.json") ?: return false
+        val control = JSONObject(decodeContent(file))
+        require(control.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link control protocol version"
+        }
+        require(control.optString("task_id") == taskId) {
+            "Control Task ID does not match its repository path"
+        }
+        return control.optString("action") == "cancel"
+    }
+
     /** Reads one published Result, returning null until the Task has a Result file. */
     fun readResult(taskId: String): PeeLinkResult? {
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
