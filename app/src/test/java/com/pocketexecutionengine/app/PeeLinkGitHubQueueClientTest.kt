@@ -230,6 +230,47 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun publishesRunningStateWithoutMarkingTaskCompleted() {
+        val ledger = FakeLedger()
+        val running = PeeLinkResult(
+            taskId = "task-00000001",
+            status = PeeLinkStatus.RUNNING,
+            startedAt = now,
+            completedAt = null,
+            executionDurationMs = null,
+            exitCode = null,
+            structuredLogs = org.json.JSONArray(),
+            errors = org.json.JSONArray(),
+            testResults = org.json.JSONArray(),
+            changedFiles = org.json.JSONArray(),
+            artifactManifest = org.json.JSONArray(),
+            retryable = true
+        )
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> GitHubHttpResponse(404, "not found")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    val decoded = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    assertEquals("running", JSONObject(decoded).getString("status"))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"running-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, ledger, { now }
+        )
+
+        assertEquals("running-commit", client.publishResult(running))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+    @Test
     fun updatesExistingResultUsingCurrentBlobSha() {
         val transport = FakeTransport { method, path, body ->
             when (method) {
