@@ -143,9 +143,10 @@ class PeeLinkWorkspaceOperationExecutorTest {
         val root = temporary.newFolder("workspace")
         File(root, "a.txt").writeText("a".repeat(PeeLinkWorkspaceOperationExecutor.MAX_READ_BYTES))
         File(root, "b.txt").writeText("b".repeat(PeeLinkWorkspaceOperationExecutor.MAX_READ_BYTES))
+        File(root, "c.txt").writeText("c")
         val read = PeeLinkWorkspaceOperationExecutor.execute(
             root,
-            JSONArray().put(step("read_file", "a.txt")).put(step("read_file", "b.txt")),
+            JSONArray().put(step("read_file", "a.txt")).put(step("read_file", "b.txt")).put(step("read_file", "c.txt")),
             permissions()
         )
         val large = "x".repeat(PeeLinkWorkspaceOperationExecutor.MAX_WRITE_BYTES)
@@ -154,12 +155,19 @@ class PeeLinkWorkspaceOperationExecutorTest {
             JSONArray()
                 .put(step("write_file", "a.bin", JSONObject().put("content", large).put("overwrite", false)))
                 .put(step("write_file", "b.bin", JSONObject().put("content", large).put("overwrite", false)))
-                .put(step("write_file", "c.bin", JSONObject().put("content", large).put("overwrite", false))),
+                .put(step("write_file", "c.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "d.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "e.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "f.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "g.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "h.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "i.bin", JSONObject().put("content", large).put("overwrite", false)))
+                .put(step("write_file", "j.bin", JSONObject().put("content", large).put("overwrite", false))),
             permissions(read = false, write = true)
         )
         assertEquals(1, read.exitCode)
         assertEquals(1, write.exitCode)
-        assertFalse(File(root, "c.bin").exists())
+        assertFalse(File(root, "j.bin").exists())
     }
 
     @Test fun checksCancellationBetweenOperations() {
