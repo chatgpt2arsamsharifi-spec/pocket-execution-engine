@@ -29,9 +29,9 @@ interface PeeLinkTaskLedger {
     fun isExecutionInProgress(idempotencyKey: String): Boolean = false
     fun markExecutionStarted(idempotencyKey: String) {}
     fun clearExecutionStarted(idempotencyKey: String) {}
-    fun hasPendingApprovedRerun(idempotencyKey: String): Boolean = false
-    fun markPendingApprovedRerun(idempotencyKey: String) {}
-    fun clearPendingApprovedRerun(idempotencyKey: String) {}
+    fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String): Boolean = false
+    fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
+    fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
 }
 
 /**
@@ -437,22 +437,25 @@ class SharedPreferencesPeeLinkTaskLedger(
     }
 
     @Synchronized
-    override fun hasPendingApprovedRerun(idempotencyKey: String): Boolean =
-        preferences.getBoolean("approved_rerun_pending_" + idempotencyKey, false)
+    override fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String): Boolean =
+        preferences.getBoolean(approvedRerunStorageKey(idempotencyKey, taskId), false)
 
     @Synchronized
-    override fun markPendingApprovedRerun(idempotencyKey: String) {
-        check(preferences.edit().putBoolean("approved_rerun_pending_" + idempotencyKey, true).commit()) {
+    override fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) {
+        check(preferences.edit().putBoolean(approvedRerunStorageKey(idempotencyKey, taskId), true).commit()) {
             "Could not persist PEE Link one-time rerun approval journal"
         }
     }
 
     @Synchronized
-    override fun clearPendingApprovedRerun(idempotencyKey: String) {
-        check(preferences.edit().remove("approved_rerun_pending_" + idempotencyKey).commit()) {
+    override fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) {
+        check(preferences.edit().remove(approvedRerunStorageKey(idempotencyKey, taskId)).commit()) {
             "Could not clear PEE Link one-time rerun approval journal"
         }
     }
+
+    private fun approvedRerunStorageKey(idempotencyKey: String, taskId: String): String =
+        "approved_rerun_pending_" + idempotencyKey + "_" + taskId
 
     private fun resultStorageKey(value: String): String = "result_" + value
 
