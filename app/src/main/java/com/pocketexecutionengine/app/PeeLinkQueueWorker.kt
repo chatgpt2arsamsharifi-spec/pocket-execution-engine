@@ -184,6 +184,42 @@ class PeeLinkQueueWorker(
                 }
 
                 var cached = ledger.cachedResult(task.idempotencyKey)
+                val interruptedExecution = cached == null && ledger.isExecutionInProgress(task.idempotencyKey)
+                if ((cached?.status == PeeLinkStatus.NEEDS_APPROVAL || interruptedExecution) &&
+                    queue.isCancellationRequested(task.taskId)
+                ) {
+                    val cancelled = cached?.copy(
+                        status = PeeLinkStatus.CANCELLED,
+                        completedAt = Instant.now(),
+                        retryable = false,
+                        errors = JSONArray(cached.errors.toString()).put(
+                            JSONObject().put("type", "owner_cancelled")
+                                .put("message", "Owner cancellation was received while the Task awaited recovery approval")
+                        )
+                    ) ?: PeeLinkResult(
+                        taskId = task.taskId,
+                        status = PeeLinkStatus.CANCELLED,
+                        startedAt = null,
+                        completedAt = Instant.now(),
+                        executionDurationMs = null,
+                        exitCode = null,
+                        structuredLogs = JSONArray(),
+                        errors = JSONArray().put(
+                            JSONObject().put("type", "owner_cancelled")
+                                .put("message", "Owner cancellation was received before interrupted execution recovery")
+                        ),
+                        testResults = JSONArray(),
+                        changedFiles = JSONArray(),
+                        artifactManifest = JSONArray(),
+                        retryable = false
+                    )
+                    ledger.cacheResult(task.idempotencyKey, cancelled)
+                    ledger.clearExecutionStarted(task.idempotencyKey)
+                    ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
+                    queue.publishResult(cancelled, task.idempotencyKey)
+                    activity.record(task.taskId, "cancelled", "Owner cancellation applied before recovery approval")
+                    continue
+                }
                 if (cached == null && ledger.isExecutionInProgress(task.idempotencyKey)) {
                     // The process died after recording execution start but before
                     // persisting its outcome. Never blindly replay unknown side effects.
