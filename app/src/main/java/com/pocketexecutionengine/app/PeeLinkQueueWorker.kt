@@ -336,7 +336,7 @@ class PeeLinkQueueWorker(
             val now = Instant.now()
             val allDiscoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
-                val claim = queue.inspectClaim(task.taskId)
+                val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
                 val remoteResult = queue.readResult(task.taskId)
                 val resolution = PeeLinkRemoteClaimRecovery.resolve(claim, remoteResult, now)
                 if (resolution.markProcessed) ledger.recordCompleted(task.idempotencyKey)
