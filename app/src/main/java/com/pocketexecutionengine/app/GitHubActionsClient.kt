@@ -159,7 +159,11 @@ class GitHubActionsClient(
         val requestId = JSONObject(payload).getJSONObject("inputs").getString("request_id")
         val response = transport.execute("POST", path, payload)
         if (response.statusCode != 204) {
-            throw GitHubApiException(response.statusCode, response.body)
+            throw GitHubApiException(
+                response.statusCode,
+                response.body,
+                GitHubTransportRetryPolicy.rateLimitRetryAt(response.statusCode, response.headers, response.body)
+            )
         }
         return WorkflowDispatchReceipt(Instant.now(), repository, branch, operation, requestId)
     }
@@ -298,8 +302,11 @@ class GitHubActionsClient(
         URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }
 
-class GitHubApiException(val statusCode: Int, responseBody: String) :
-    IllegalStateException("GitHub API request failed (HTTP $statusCode): ${responseBody.take(500)}")
+class GitHubApiException(
+    val statusCode: Int,
+    responseBody: String,
+    val retryAt: Instant? = null
+) : IllegalStateException("GitHub API request failed (HTTP $statusCode): ${responseBody.take(500)}")
 
 internal class UrlConnectionGitHubTransport(
     private val tokenProvider: () -> String
