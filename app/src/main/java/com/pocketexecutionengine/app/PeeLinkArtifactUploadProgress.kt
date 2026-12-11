@@ -34,6 +34,10 @@ internal class PeeLinkArtifactUploadProgress(
         persist(result())
     }
 
+    fun uploadedBytes(): Int = (0 until current.artifactManifest.length()).sumOf { index ->
+        current.artifactManifest.optJSONObject(index)?.optInt("size_bytes", 0)?.coerceAtLeast(0) ?: 0
+    }
+
     fun result(): PeeLinkResult = current.copy(
         errors = JSONArray(current.errors.toString()),
         artifactManifest = JSONArray(current.artifactManifest.toString())
