@@ -706,6 +706,7 @@ class PeeLinkQueueWorker(
                         // transport failure escapes, so it is safe to clear the start journal
                         // and let normal GitHub/IO retry handling resume the Task.
                         ledger.clearExecutionStarted(task.idempotencyKey)
+                        ledger.rollbackExecutionAttempt(task.idempotencyKey)
                         throw transportFailure.original
                     }
                     taskExecutionResult.also {
