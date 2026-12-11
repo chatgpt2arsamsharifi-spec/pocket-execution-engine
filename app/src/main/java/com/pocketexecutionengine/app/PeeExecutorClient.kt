@@ -157,7 +157,8 @@ class PeeExecutorSession internal constructor(
 
     suspend fun execute(
         source: String,
-        timeoutSeconds: Int = PeeExecutorService.DEFAULT_TIMEOUT_SECONDS
+        timeoutSeconds: Int = PeeExecutorService.DEFAULT_TIMEOUT_SECONDS,
+        hardDeadlineMillis: Long? = null
     ): String = requestMutex.withLock {
         check(!closed.get()) { "Python executor session is closed" }
         require(source.isNotBlank()) { "Python source is empty" }
