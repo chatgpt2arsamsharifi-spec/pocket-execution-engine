@@ -80,6 +80,23 @@ Each accepted Python Task receives one monotonic seven-minute budget covering th
 
 The PEE Link panel exposes an explicit **Emergency stop** action. It first persists the queue's disabled state, then cancels the periodic poll, immediate check, delayed retry, and every WorkManager request tagged as PEE Link execution. All queue requests carry the same tag so future worker entry points are included without relying only on their unique-work names. The worker also rechecks the persisted enabled flag between Tasks and includes it in the cooperative cancellation check between Python steps. Cancellation of an active coroutine reaches the executor client, which terminates the dedicated executor process where the platform permits. This is a local stop control, not a rollback mechanism: external side effects that already occurred cannot be undone, and Android process termination remains subject to OS scheduling.
 
+## Remote claim age detection and conservative recovery
+
+When another device owns a Task claim, PEE now reads the claim envelope's
+owner and `claimed_at` timestamp. A claim at least 12 minutes old is surfaced
+as `stale_claim_review` in the local activity journal; younger claims remain
+`remote_claimed`. Missing, malformed, or future timestamps are treated as
+unknown/fresh, never stale.
+
+This is deliberately detection-only. PEE does **not** delete or overwrite an
+old claim and does not automatically execute the Task on a second device.
+GitHub Contents API claim files are immutable create-only coordination markers
+in this implementation; they are not renewable leases with a robust
+compare-and-swap takeover protocol. A remote device may still be executing,
+offline, or have completed side effects before losing connectivity. Automatic
+takeover could therefore duplicate execution. The owner must inspect the
+remote device/workspace and published Result before any manual recovery.
+
 ## Fair queue scheduling and priority aging
 
 Eligible Tasks are ordered by effective priority, then original creation time,

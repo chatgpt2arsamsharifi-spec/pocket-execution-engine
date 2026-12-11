@@ -20,7 +20,8 @@ class PeeLinkQueueActivityStatusTest {
             "dependency_wait",
             "scheduled_wait",
             "invalid_task",
-            "remote_claimed"
+            "remote_claimed",
+            "stale_claim_review"
         )
 
         assertTrue(PeeLinkQueueActivityStore.ALLOWED_STATUSES.containsAll(workerStates))

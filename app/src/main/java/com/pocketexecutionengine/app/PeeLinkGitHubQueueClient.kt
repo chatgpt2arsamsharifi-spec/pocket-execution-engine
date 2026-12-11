@@ -13,6 +13,26 @@ enum class PeeLinkClaimOutcome {
     ALREADY_PROCESSED
 }
 
+data class PeeLinkClaimInspection(
+    val taskId: String,
+    val claimedBy: String,
+    val claimedAt: Instant?
+) {
+    fun isStale(now: Instant, staleAfter: java.time.Duration = STALE_AFTER): Boolean {
+        val timestamp = claimedAt ?: return false
+        val age = java.time.Duration.between(timestamp, now)
+        return !age.isNegative && age >= staleAfter
+    }
+
+    fun ageMinutes(now: Instant): Long? = claimedAt?.let {
+        java.time.Duration.between(it, now).seconds.coerceAtLeast(0) / 60
+    }
+
+    companion object {
+        val STALE_AFTER: java.time.Duration = java.time.Duration.ofMinutes(12)
+    }
+}
+
 interface PeeLinkTaskLedger {
     fun isCompleted(idempotencyKey: String): Boolean
     fun isClaimed(idempotencyKey: String): Boolean
@@ -124,6 +144,26 @@ class PeeLinkGitHubQueueClient(
         }
         ledger.recordClaimedByAnotherDevice(task.taskId)
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
+    }
+
+    /**
+     * Reads claim ownership and timestamp for diagnostics. A stale claim is
+     * reported for owner review only; it is never automatically stolen because
+     * GitHub Contents API markers do not provide a safe execution lease/CAS.
+     */
+    fun inspectClaim(taskId: String): PeeLinkClaimInspection? {
+        validateTaskId(taskId)
+        val file = readFile("bridge/v1/claimed/$taskId.json") ?: return null
+        val envelope = JSONObject(decodeContent(file))
+        val embeddedTaskId = envelope.optString("task_id")
+        require(embeddedTaskId.isBlank() || embeddedTaskId == taskId) {
+            "Claim Task ID does not match its repository path"
+        }
+        val owner = envelope.optString("claimed_by")
+        if (owner.isBlank()) return null
+        val claimedAt = envelope.optString("claimed_at").takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { Instant.parse(raw) }.getOrNull() }
+        return PeeLinkClaimInspection(taskId, owner, claimedAt)
     }
 
     /** Reads an explicit owner-issued cancellation marker. */

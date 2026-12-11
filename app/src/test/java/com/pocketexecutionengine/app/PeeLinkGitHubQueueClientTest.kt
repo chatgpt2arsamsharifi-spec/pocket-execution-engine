@@ -341,6 +341,34 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun inspectsOldRemoteClaimAsStaleWithoutTakingItOver() {
+        val envelope = JSONObject()
+            .put("task_id", "task-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.minusSeconds(13 * 60L).toString())
+        val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val claim = client.inspectClaim("task-00000001")!!
+        assertEquals("device-other-001", claim.claimedBy)
+        assertTrue(claim.isStale(now))
+        assertEquals(13L, claim.ageMinutes(now))
+        assertEquals(1, transport.calls.size)
+    }
+
+    @Test
+    fun unknownOrFutureClaimTimestampIsNeverClassifiedAsStale() {
+        val missingTimestamp = PeeLinkClaimInspection("task-00000001", "device-other-001", null)
+        val futureTimestamp = PeeLinkClaimInspection(
+            "task-00000001", "device-other-001", now.plusSeconds(60)
+        )
+        assertFalse(missingTimestamp.isStale(now))
+        assertFalse(futureTimestamp.isStale(now))
+    }
+
+    @Test
     fun publishesNewResultToResultsDirectory() {
         val ledger = FakeLedger().apply { cacheResult("idem-00000001", result()) }
         val transport = FakeTransport { method, path, body ->
