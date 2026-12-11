@@ -33,6 +33,7 @@ object PeeExecutorClient {
             val unbindRequested = AtomicBoolean(false)
             val unbound = AtomicBoolean(false)
             lateinit var connection: ServiceConnection
+            val sessionRef = AtomicReference<PeeExecutorSession?>(null)
 
             fun unbindIfReady() {
                 if (!bindReturned.get()) {
@@ -57,10 +58,13 @@ object PeeExecutorClient {
                         unbindIfReady()
                         return
                     }
-                    continuation.resume(PeeExecutorSession(appContext, connection, Messenger(binder)))
+                    val session = PeeExecutorSession({ unbindIfReady() }, Messenger(binder))
+                    sessionRef.set(session)
+                    continuation.resume(session)
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
+                    sessionRef.get()?.onDisconnected()
                     if (continuation.isActive) {
                         continuation.resumeWithException(
                             IllegalStateException("Python executor process disconnected during bind")
@@ -113,13 +117,11 @@ object PeeExecutorClient {
  * persistent Python namespace between that Task's execution steps.
  */
 class PeeExecutorSession internal constructor(
-    private val context: Context,
-    private val connection: ServiceConnection,
+    private val unbindService: () -> Unit,
     private val remote: Messenger
 ) : AutoCloseable {
     private val requestMutex = Mutex()
     private val closed = AtomicBoolean(false)
-    private val unbound = AtomicBoolean(false)
     private val remotePid = AtomicInteger(-1)
     private val pending = AtomicReference<CancellableContinuation<String>?>(null)
 
@@ -207,14 +209,25 @@ class PeeExecutorSession internal constructor(
     }
 
     private fun terminateExecutor() {
-        val pid = remotePid.get()
+        val pid = remotePid.getAndSet(-1)
         if (pid > 0) Process.killProcess(pid)
         close()
     }
 
+    internal fun onDisconnected() {
+        remotePid.set(-1)
+        closed.set(true)
+        pending.getAndSet(null)?.let {
+            if (it.isActive) {
+                it.resumeWithException(IllegalStateException("Python executor process disconnected"))
+            }
+        }
+        runCatching { unbindService() }
+    }
+
     override fun close() {
-        if (closed.compareAndSet(false, true) && unbound.compareAndSet(false, true)) {
-            runCatching { context.unbindService(connection) }
+        if (closed.compareAndSet(false, true)) {
+            runCatching { unbindService() }
         }
     }
 
