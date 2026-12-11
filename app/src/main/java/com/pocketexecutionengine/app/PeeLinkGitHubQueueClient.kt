@@ -1,0 +1,582 @@
+package com.pocketexecutionengine.app
+
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.time.Instant
+
+enum class PeeLinkClaimOutcome {
+    CLAIMED,
+    ALREADY_CLAIMED_BY_THIS_DEVICE,
+    CLAIMED_BY_ANOTHER_DEVICE,
+    ALREADY_PROCESSED
+}
+
+data class PeeLinkClaimInspection(
+    val taskId: String,
+    val claimedBy: String,
+    val claimedAt: Instant?
+) {
+    fun isStale(now: Instant, staleAfter: java.time.Duration = STALE_AFTER): Boolean {
+        val timestamp = claimedAt ?: return false
+        val age = java.time.Duration.between(timestamp, now)
+        return !age.isNegative && age >= staleAfter
+    }
+
+    fun ageMinutes(now: Instant): Long? = claimedAt?.let {
+        java.time.Duration.between(it, now).seconds.coerceAtLeast(0) / 60
+    }
+
+    companion object {
+        val STALE_AFTER: java.time.Duration = java.time.Duration.ofMinutes(12)
+    }
+}
+
+interface PeeLinkTaskLedger {
+    fun isCompleted(idempotencyKey: String): Boolean
+    fun isClaimed(idempotencyKey: String): Boolean
+    fun recordClaimed(idempotencyKey: String)
+    fun recordCompleted(idempotencyKey: String)
+    fun cachedResult(idempotencyKey: String): PeeLinkResult?
+    fun cacheResult(idempotencyKey: String, result: PeeLinkResult)
+    fun clearCachedResult(idempotencyKey: String) {}
+    fun executionAttempts(idempotencyKey: String): Int = 0
+    fun recordExecutionAttempt(idempotencyKey: String) {}
+    fun retryAt(idempotencyKey: String): Instant? = null
+    fun setRetryAt(idempotencyKey: String, instant: Instant) {}
+    fun clearRetryAt(idempotencyKey: String) {}
+    fun isExecutionInProgress(idempotencyKey: String): Boolean = false
+    fun markExecutionStarted(idempotencyKey: String) {}
+    fun clearExecutionStarted(idempotencyKey: String) {}
+    fun isClaimedByAnotherDevice(taskId: String): Boolean = false
+    fun recordClaimedByAnotherDevice(taskId: String) {}
+    fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String): Boolean = false
+    fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
+    fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) {}
+}
+
+/**
+ * GitHub Contents API transport for the PEE Link queue.
+ *
+ * Inbox task files are immutable. A claim is an atomic create-only marker at
+ * claimed/{task_id}.json: only one device can create that path. GitHub is the
+ * transport and coordination layer; it never executes the task.
+ */
+class PeeLinkGitHubQueueClient(
+    private val repository: String,
+    private val branch: String,
+    private val tokenProvider: () -> String,
+    private val transport: GitHubHttpTransport = UrlConnectionGitHubTransport(tokenProvider),
+    private val ledger: PeeLinkTaskLedger,
+    private val clock: () -> Instant = { Instant.now() },
+    private val onInvalidInboxEntry: (String) -> Unit = {}
+) {
+    init {
+        require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
+            "Repository must use owner/name format"
+        }
+        require(branch.isNotBlank() && !branch.startsWith("-")) { "Invalid queue branch" }
+    }
+
+    fun listInboxTasks(): List<PeeLinkTask> {
+        val path = contentsPath("bridge/v1/inbox") + "?ref=" + encode(branch)
+        val response = transport.execute("GET", path, null)
+        if (response.statusCode == 404) return emptyList()
+        requireSuccess(response)
+        val entries = JSONArray(response.body)
+        val tasks = mutableListOf<PeeLinkTask>()
+        for (index in 0 until entries.length()) {
+            val entry = entries.optJSONObject(index) ?: continue
+            if (entry.optString("type") != "file") continue
+            val name = entry.optString("name")
+            if (!name.matches(Regex("[A-Za-z0-9._:-]{8,128}\\.json"))) continue
+            val taskId = name.removeSuffix(".json")
+            // Transport errors still abort this poll and enter WorkManager retry.
+            // A malformed/expired individual Task must not starve healthy siblings.
+            val file = readFile("bridge/v1/inbox/$name") ?: continue
+            try {
+                val task = PeeLinkTask.fromJson(JSONObject(decodeContent(file)))
+                require(task.taskId == taskId) { "Task ID does not match its inbox filename" }
+                require(task.expiresAt.isAfter(clock())) { "Task has expired" }
+                tasks += task
+            } catch (invalidTask: Exception) {
+                onInvalidInboxEntry(taskId)
+            }
+        }
+        return tasks
+    }
+
+    /**
+     * Creates a unique claim marker. GitHub rejects a second create for the
+     * same path, making the claim race-safe without delete/move operations.
+     */
+    fun claimTask(task: PeeLinkTask, deviceId: String): PeeLinkClaimOutcome {
+        require(deviceId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid device ID" }
+        // Re-check expiry at the claim boundary: a task may expire after inbox discovery.
+        require(task.expiresAt.isAfter(clock())) { "Task has expired" }
+        if (ledger.isCompleted(task.idempotencyKey)) return PeeLinkClaimOutcome.ALREADY_PROCESSED
+
+        val claimPath = "bridge/v1/claimed/${task.taskId}.json"
+        val envelope = JSONObject()
+            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
+            .put("task_id", task.taskId)
+            .put("idempotency_key", task.idempotencyKey)
+            .put("claimed_by", deviceId)
+            .put("claimed_at", clock().toString())
+            .put("task", task.toJson())
+        val response = putFile(claimPath, envelope.toString(), null,
+            "PEE Link: claim ${task.taskId}")
+        if (response.statusCode == 201) {
+            ledger.recordClaimed(task.idempotencyKey)
+            return PeeLinkClaimOutcome.CLAIMED
+        }
+        if (response.statusCode != 409 && response.statusCode != 422) {
+            throw GitHubApiException(response.statusCode, response.body)
+        }
+
+        val existing = readFile(claimPath)
+            ?: throw GitHubApiException(422, "Claim already exists but could not be read")
+        val existingEnvelope = JSONObject(decodeContent(existing))
+        if (existingEnvelope.optString("claimed_by") == deviceId) {
+            ledger.recordClaimed(task.idempotencyKey)
+            return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
+        }
+        ledger.recordClaimedByAnotherDevice(task.taskId)
+        return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
+    }
+
+    /**
+     * Reads claim ownership and timestamp for diagnostics. A stale claim is
+     * reported for owner review only; it is never automatically stolen because
+     * GitHub Contents API markers do not provide a safe execution lease/CAS.
+     */
+    fun inspectClaim(taskId: String): PeeLinkClaimInspection? {
+        validateTaskId(taskId)
+        val file = readFile("bridge/v1/claimed/$taskId.json") ?: return null
+        val envelope = JSONObject(decodeContent(file))
+        val embeddedTaskId = envelope.optString("task_id")
+        require(embeddedTaskId.isBlank() || embeddedTaskId == taskId) {
+            "Claim Task ID does not match its repository path"
+        }
+        val owner = envelope.optString("claimed_by")
+        if (owner.isBlank()) return null
+        val claimedAt = envelope.optString("claimed_at").takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { Instant.parse(raw) }.getOrNull() }
+        return PeeLinkClaimInspection(taskId, owner, claimedAt)
+    }
+
+    /** Reads an explicit owner-issued cancellation marker. */
+    fun isCancellationRequested(taskId: String): Boolean {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+        val file = readFile("bridge/v1/control/$taskId.json") ?: return false
+        val control = JSONObject(decodeContent(file))
+        require(control.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link control protocol version"
+        }
+        require(control.optString("task_id") == taskId) {
+            "Control Task ID does not match its repository path"
+        }
+        return control.optString("action") == "cancel"
+    }
+
+    /**
+     * Creates an explicit one-time approval for rerunning a Task whose prior
+     * execution outcome is ambiguous. A consumed approval may be replaced;
+     * pending approvals and cancellation markers may not be overwritten.
+     */
+    fun createRerunApproval(taskId: String): String {
+        validateTaskId(taskId)
+        val taskFile = readFile("bridge/v1/inbox/$taskId.json")
+            ?: throw IllegalStateException("Task is missing from the configured inbox")
+        val task = PeeLinkTask.fromJson(JSONObject(decodeContent(taskFile)))
+        require(task.taskId == taskId) { "Task ID does not match its inbox path" }
+        require(task.expiresAt.isAfter(clock())) { "Expired Tasks cannot be approved for rerun" }
+        require(PeeLinkTaskSecurityPolicy.rejectionReason(task, clock()) == null) {
+            "Task no longer satisfies the execution security policy"
+        }
+        val currentResult = readResult(taskId)
+            ?: throw IllegalStateException("Task has no published Result to review")
+        require(currentResult.status == PeeLinkStatus.NEEDS_APPROVAL) {
+            "Only a Task in needs_approval can receive a rerun approval"
+        }
+        val path = "bridge/v1/control/$taskId.json"
+        val existing = readFile(path)
+        var existingSha: String? = null
+        if (existing != null) {
+            val current = JSONObject(decodeContent(existing))
+            require(current.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+                "Unsupported PEE Link control protocol version"
+            }
+            require(current.optString("task_id") == taskId) {
+                "Control Task ID does not match its repository path"
+            }
+            require(current.optString("action") == "approval_consumed") {
+                "A control request already exists; it must be consumed before another approval"
+            }
+            existingSha = existing.optString("sha").takeIf { it.isNotBlank() && it != "null" }
+                ?: throw IllegalStateException("Consumed approval has no Git blob SHA")
+        }
+        val approvalId = java.util.UUID.randomUUID().toString()
+        val marker = JSONObject()
+            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
+            .put("task_id", taskId)
+            .put("action", "approve_rerun")
+            .put("approval_id", approvalId)
+            .put("approved_at", clock().toString())
+        val response = putFile(
+            relativePath = path,
+            content = marker.toString(),
+            sha = existingSha,
+            message = "PEE Link: approve one rerun for $taskId"
+        )
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Could not create one-time rerun approval: HTTP ${response.statusCode}"
+        }
+        return approvalId
+    }
+
+    /**
+     * Atomically consumes a pending one-time rerun approval by replacing its
+     * GitHub control file using the current blob SHA. A consumed marker cannot
+     * authorize another attempt.
+     */
+    fun consumeRerunApproval(taskId: String): Boolean {
+        validateTaskId(taskId)
+        val path = "bridge/v1/control/$taskId.json"
+        val existing = readFile(path) ?: return false
+        val marker = JSONObject(decodeContent(existing))
+        require(marker.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link control protocol version"
+        }
+        require(marker.optString("task_id") == taskId) {
+            "Control Task ID does not match its repository path"
+        }
+        if (marker.optString("action") != "approve_rerun") return false
+        val approvalId = marker.optString("approval_id")
+        require(approvalId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Rerun approval ID is malformed"
+        }
+        Instant.parse(marker.getString("approved_at"))
+        val sha = existing.optString("sha").takeIf { it.isNotBlank() && it != "null" }
+            ?: throw IllegalStateException("Pending approval has no Git blob SHA")
+        val consumed = JSONObject(marker.toString())
+            .put("action", "approval_consumed")
+            .put("consumed_at", clock().toString())
+        val response = putFile(
+            relativePath = path,
+            content = consumed.toString(),
+            sha = sha,
+            message = "PEE Link: consume rerun approval for $taskId"
+        )
+        if (response.statusCode == 409 || response.statusCode == 422) return false
+        require(response.statusCode == 200) {
+            "Could not consume one-time rerun approval: HTTP ${response.statusCode}"
+        }
+        return true
+    }
+
+    private fun validateTaskId(taskId: String) {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+    }
+
+    /** Reads one published Result, returning null until the Task has a Result file. */
+    fun readResult(taskId: String): PeeLinkResult? {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+        val file = readFile("bridge/v1/results/$taskId.json") ?: return null
+        val result = PeeLinkResult.fromJson(JSONObject(decodeContent(file)))
+        require(result.taskId == taskId) { "Result Task ID does not match its repository path" }
+        return result
+    }
+
+    fun publishResult(result: PeeLinkResult, idempotencyKey: String? = null): String {
+        val path = "bridge/v1/results/${result.taskId}.json"
+        val existing = readFile(path)
+        val response = putFile(
+            relativePath = path,
+            content = result.toJson().toString(),
+            sha = existing?.optString("sha")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            message = "PEE Link: result ${result.taskId}"
+        )
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Unexpected GitHub result status: HTTP ${response.statusCode}"
+        }
+        val commit = JSONObject(response.body).optJSONObject("commit")
+            ?.optString("sha").orEmpty()
+            .ifBlank { "published" }
+        if (!idempotencyKey.isNullOrBlank()) ledger.recordCompleted(idempotencyKey)
+        return commit
+    }
+
+    /**
+     * Publishes one explicitly allowlisted workspace output as a binary-safe
+     * GitHub Contents API file. The caller must enforce task-level permission.
+     */
+    fun uploadArtifact(taskId: String, relativePath: String, bytes: ByteArray): JSONObject {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid artifact Task ID" }
+        WorkspaceSnapshot.validateRelativePath(relativePath)
+        require(bytes.isNotEmpty() && bytes.size <= MAX_ARTIFACT_BYTES) {
+            "Artifact must be between 1 byte and $MAX_ARTIFACT_BYTES bytes"
+        }
+        val path = "bridge/v1/artifacts/$taskId/$relativePath"
+        val existing = readFile(path)
+        val payload = JSONObject()
+            .put("message", "PEE Link: artifact $taskId")
+            .put("content", Base64Wire.encode(bytes))
+            .put("branch", branch)
+        existing?.optString("sha")?.takeIf { it.isNotBlank() && it != "null" }?.let {
+            payload.put("sha", it)
+        }
+        val response = transport.execute("PUT", contentsPath(path), payload.toString())
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Unexpected GitHub artifact upload status: HTTP ${response.statusCode}"
+        }
+        val commit = JSONObject(response.body).optJSONObject("commit")?.optString("sha").orEmpty()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject()
+            .put("path", relativePath)
+            .put("repository_path", path)
+            .put("size_bytes", bytes.size)
+            .put("sha256", digest)
+            .put("commit_sha", commit)
+    }
+
+    private fun readFile(relativePath: String): JSONObject? {
+        val response = transport.execute(
+            "GET",
+            contentsPath(relativePath) + "?ref=" + encode(branch),
+            null
+        )
+        if (response.statusCode == 404) return null
+        requireSuccess(response)
+        val file = JSONObject(response.body)
+        require(file.optString("encoding") == "base64") {
+            "GitHub returned an unsupported queue file encoding"
+        }
+        return file
+    }
+
+    private fun decodeContent(file: JSONObject): String {
+        val encoded = file.optString("content")
+        require(encoded.length <= MAX_ENCODED_TASK_CHARS) { "Queue file exceeds size limit" }
+        val decoded = Base64Wire.decode(encoded)
+        require(decoded.size <= MAX_TASK_BYTES) { "Queue file exceeds size limit" }
+        return decoded.toString(Charsets.UTF_8)
+    }
+
+    private fun putFile(
+        relativePath: String,
+        content: String,
+        sha: String?,
+        message: String
+    ): GitHubHttpResponse {
+        val payload = JSONObject()
+            .put("message", message)
+            .put("content", Base64Wire.encode(content.toByteArray(Charsets.UTF_8)))
+            .put("branch", branch)
+        if (sha != null) payload.put("sha", sha)
+        return transport.execute(
+            "PUT",
+            contentsPath(relativePath),
+            payload.toString()
+        )
+    }
+
+    private fun contentsPath(relativePath: String): String =
+        "/repos/$repository/contents/$relativePath"
+
+    private fun requireSuccess(response: GitHubHttpResponse) {
+        if (response.statusCode !in 200..299) {
+            throw GitHubApiException(response.statusCode, response.body)
+        }
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+    companion object {
+        const val MAX_TASK_BYTES = 256 * 1024
+        const val MAX_ARTIFACT_BYTES = 512 * 1024
+        private const val MAX_ENCODED_TASK_CHARS = MAX_TASK_BYTES * 2
+    }
+}
+
+/** Stores only non-secret idempotency markers in app-private preferences. */
+class SharedPreferencesPeeLinkTaskLedger(
+    private val preferences: SharedPreferences
+) : PeeLinkTaskLedger {
+    @Synchronized
+    override fun isCompleted(idempotencyKey: String): Boolean =
+        preferences.getString(storageKey(idempotencyKey), null) == "completed"
+
+    @Synchronized
+    override fun isClaimed(idempotencyKey: String): Boolean =
+        preferences.getString(storageKey(idempotencyKey), null) == "claimed"
+
+    @Synchronized
+    override fun recordClaimed(idempotencyKey: String) {
+        if (isCompleted(idempotencyKey)) return
+        check(preferences.edit().putString(storageKey(idempotencyKey), "claimed").commit()) {
+            "Could not persist PEE Link claim marker"
+        }
+    }
+
+    @Synchronized
+    override fun recordCompleted(idempotencyKey: String) {
+        check(preferences.edit().putString(storageKey(idempotencyKey), "completed").commit()) {
+            "Could not persist PEE Link completion marker"
+        }
+    }
+
+    @Synchronized
+    override fun cachedResult(idempotencyKey: String): PeeLinkResult? {
+        val raw = preferences.getString(resultStorageKey(idempotencyKey), null) ?: return null
+        return PeeLinkResult.fromJson(JSONObject(raw))
+    }
+
+    @Synchronized
+    override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) {
+        check(preferences.edit().putString(resultStorageKey(idempotencyKey), result.toJson().toString()).commit()) {
+            "Could not persist PEE Link execution result"
+        }
+    }
+
+    @Synchronized
+    override fun clearCachedResult(idempotencyKey: String) {
+        check(preferences.edit().remove(resultStorageKey(idempotencyKey)).commit()) {
+            "Could not clear PEE Link cached result"
+        }
+    }
+
+    @Synchronized
+    override fun executionAttempts(idempotencyKey: String): Int =
+        preferences.getInt("attempts_" + idempotencyKey, 0)
+
+    @Synchronized
+    override fun recordExecutionAttempt(idempotencyKey: String) {
+        val next = executionAttempts(idempotencyKey) + 1
+        check(preferences.edit().putInt("attempts_" + idempotencyKey, next).commit()) {
+            "Could not persist PEE Link execution attempt"
+        }
+    }
+
+    @Synchronized
+    override fun retryAt(idempotencyKey: String): Instant? =
+        preferences.getString("retry_at_" + idempotencyKey, null)?.let {
+            try { Instant.parse(it) } catch (_: Exception) { null }
+        }
+
+    @Synchronized
+    override fun setRetryAt(idempotencyKey: String, instant: Instant) {
+        check(preferences.edit().putString("retry_at_" + idempotencyKey, instant.toString()).commit()) {
+            "Could not persist PEE Link retry timestamp"
+        }
+    }
+
+    @Synchronized
+    override fun clearRetryAt(idempotencyKey: String) {
+        check(preferences.edit().remove("retry_at_" + idempotencyKey).commit()) {
+            "Could not clear PEE Link retry timestamp"
+        }
+    }
+
+    @Synchronized
+    override fun isExecutionInProgress(idempotencyKey: String): Boolean =
+        preferences.getBoolean("execution_started_" + idempotencyKey, false)
+
+    @Synchronized
+    override fun markExecutionStarted(idempotencyKey: String) {
+        check(preferences.edit().putBoolean("execution_started_" + idempotencyKey, true).commit()) {
+            "Could not persist PEE Link execution journal"
+        }
+    }
+
+    @Synchronized
+    override fun clearExecutionStarted(idempotencyKey: String) {
+        check(preferences.edit().remove("execution_started_" + idempotencyKey).commit()) {
+            "Could not clear PEE Link execution journal"
+        }
+    }
+
+    @Synchronized
+    override fun isClaimedByAnotherDevice(taskId: String): Boolean =
+        preferences.getBoolean("remote_claimed_" + taskId, false)
+
+    @Synchronized
+    override fun recordClaimedByAnotherDevice(taskId: String) {
+        check(preferences.edit().putBoolean("remote_claimed_" + taskId, true).commit()) {
+            "Could not persist remote PEE Link claim marker"
+        }
+    }
+
+    @Synchronized
+    override fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String): Boolean =
+        preferences.getBoolean(approvedRerunStorageKey(idempotencyKey, taskId), false)
+
+    @Synchronized
+    override fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) {
+        check(preferences.edit().putBoolean(approvedRerunStorageKey(idempotencyKey, taskId), true).commit()) {
+            "Could not persist PEE Link one-time rerun approval journal"
+        }
+    }
+
+    @Synchronized
+    override fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) {
+        check(preferences.edit().remove(approvedRerunStorageKey(idempotencyKey, taskId)).commit()) {
+            "Could not clear PEE Link one-time rerun approval journal"
+        }
+    }
+
+    private fun approvedRerunStorageKey(idempotencyKey: String, taskId: String): String =
+        "approved_rerun_pending_" + idempotencyKey + "_" + taskId
+
+    private fun resultStorageKey(value: String): String = "result_" + value
+
+    private fun storageKey(value: String): String = "processed_" + value
+}
+
+/** Small RFC 4648 codec so minSdk 24 does not depend on java.util.Base64. */
+internal object Base64Wire {
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    fun encode(bytes: ByteArray): String {
+        val output = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var index = 0
+        while (index < bytes.size) {
+            val a = bytes[index++].toInt() and 0xff
+            val hasB = index < bytes.size
+            val b = if (hasB) bytes[index++].toInt() and 0xff else 0
+            val hasC = index < bytes.size
+            val c = if (hasC) bytes[index++].toInt() and 0xff else 0
+            output.append(ALPHABET[a ushr 2])
+            output.append(ALPHABET[((a and 0x03) shl 4) or (b ushr 4)])
+            output.append(if (hasB) ALPHABET[((b and 0x0f) shl 2) or (c ushr 6)] else '=')
+            output.append(if (hasC) ALPHABET[c and 0x3f] else '=')
+        }
+        return output.toString()
+    }
+
+    fun decode(value: String): ByteArray {
+        val clean = value.filterNot { it.isWhitespace() }
+        require(clean.length % 4 == 0) { "Invalid Base64 content" }
+        val output = java.io.ByteArrayOutputStream((clean.length / 4) * 3)
+        var index = 0
+        while (index < clean.length) {
+            val c0 = clean[index++]
+            val c1 = clean[index++]
+            val c2 = clean[index++]
+            val c3 = clean[index++]
+            val a = ALPHABET.indexOf(c0)
+            val b = ALPHABET.indexOf(c1)
+            val c = if (c2 == '=') 0 else ALPHABET.indexOf(c2)
+            val d = if (c3 == '=') 0 else ALPHABET.indexOf(c3)
+            require(a >= 0 && b >= 0 && c >= 0 && d >= 0) { "Invalid Base64 content" }
+            require(c2 != '=' || c3 == '=') { "Invalid Base64 padding" }
+            output.write((a shl 2) or (b ushr 4))
+            if (c2 != '=') output.write(((b and 0x0f) shl 4) or (c ushr 2))
+            if (c3 != '=') output.write(((c and 0x03) shl 6) or d)
+        }
+        return output.toByteArray()
+    }
+}

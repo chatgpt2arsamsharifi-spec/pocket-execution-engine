@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pocket-execution-engine.local/protocol/peelink/v1/control.schema.json",
+  "title": "PEE Link v1 Control",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "task_id", "action"],
+  "properties": {
+    "protocol_version": { "const": "1.0" },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "action": {
+      "type": "string",
+      "enum": ["cancel", "approve_rerun", "approval_consumed"]
+    },
+    "approval_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "approved_at": { "type": "string", "format": "date-time" },
+    "consumed_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "action": { "const": "approve_rerun" } }, "required": ["action"] },
+      "then": { "required": ["approval_id", "approved_at"] }
+    },
+    {
+      "if": { "properties": { "action": { "const": "approval_consumed" } }, "required": ["action"] },
+      "then": { "required": ["approval_id", "approved_at", "consumed_at"] }
+    },
+    {
+      "if": { "properties": { "action": { "const": "cancel" } }, "required": ["action"] },
+      "then": { "not": { "anyOf": [{ "required": ["approval_id"] }, { "required": ["approved_at"] }, { "required": ["consumed_at"] }] } }
+    }
+  ]
+}

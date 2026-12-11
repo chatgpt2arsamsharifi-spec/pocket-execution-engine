@@ -1,0 +1,669 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.Instant
+
+class PeeLinkGitHubQueueClientTest {
+    private class FakeLedger : PeeLinkTaskLedger {
+        val states = mutableMapOf<String, String>()
+        val results = mutableMapOf<String, PeeLinkResult>()
+        override fun isCompleted(idempotencyKey: String) = states[idempotencyKey] == "completed"
+        override fun isClaimed(idempotencyKey: String) = states[idempotencyKey] == "claimed"
+        override fun recordClaimed(idempotencyKey: String) { if (!isCompleted(idempotencyKey)) states[idempotencyKey] = "claimed" }
+        override fun recordCompleted(idempotencyKey: String) { states[idempotencyKey] = "completed" }
+        override fun cachedResult(idempotencyKey: String) = results[idempotencyKey]
+        override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) { results[idempotencyKey] = result }
+        val attempts = mutableMapOf<String, Int>()
+        override fun clearCachedResult(idempotencyKey: String) { results.remove(idempotencyKey) }
+        override fun executionAttempts(idempotencyKey: String) = attempts[idempotencyKey] ?: 0
+        override fun recordExecutionAttempt(idempotencyKey: String) {
+            attempts[idempotencyKey] = executionAttempts(idempotencyKey) + 1
+        }
+        val retryTimes = mutableMapOf<String, Instant>()
+        override fun retryAt(idempotencyKey: String) = retryTimes[idempotencyKey]
+        override fun setRetryAt(idempotencyKey: String, instant: Instant) { retryTimes[idempotencyKey] = instant }
+        override fun clearRetryAt(idempotencyKey: String) { retryTimes.remove(idempotencyKey) }
+        val inProgress = mutableSetOf<String>()
+        override fun isExecutionInProgress(idempotencyKey: String) = idempotencyKey in inProgress
+        override fun markExecutionStarted(idempotencyKey: String) { inProgress.add(idempotencyKey) }
+        override fun clearExecutionStarted(idempotencyKey: String) { inProgress.remove(idempotencyKey) }
+        val remoteClaims = mutableSetOf<String>()
+        override fun isClaimedByAnotherDevice(taskId: String) = taskId in remoteClaims
+        override fun recordClaimedByAnotherDevice(taskId: String) { remoteClaims.add(taskId) }
+        val approvedReruns = mutableSetOf<String>()
+        private fun approvalKey(idempotencyKey: String, taskId: String) = "$idempotencyKey|$taskId"
+        override fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String) = approvalKey(idempotencyKey, taskId) in approvedReruns
+        override fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) { approvedReruns.add(approvalKey(idempotencyKey, taskId)) }
+        override fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) { approvedReruns.remove(approvalKey(idempotencyKey, taskId)) }
+    }
+
+    private class FakeTransport(
+        private val handler: (String, String, String?) -> GitHubHttpResponse
+    ) : GitHubHttpTransport {
+        val calls = mutableListOf<Triple<String, String, String?>>()
+        override fun execute(method: String, path: String, body: String?): GitHubHttpResponse {
+            calls += Triple(method, path, body)
+            return handler(method, path, body)
+        }
+    }
+
+    private val now = Instant.parse("2026-12-11T12:00:00Z")
+
+    private fun task(
+        id: String = "task-00000001",
+        key: String = "idem-00000001",
+        expiry: Instant = now.plusSeconds(600)
+    ) = PeeLinkTask(
+        protocolVersion = "1.0",
+        taskId = id,
+        idempotencyKey = key,
+        createdAt = now.minusSeconds(30),
+        expiresAt = expiry,
+        operationType = "run_python",
+        projectReference = JSONObject().put("workspace", "default"),
+        inputManifest = JSONObject(),
+        executionSteps = org.json.JSONArray(),
+        requestedTests = org.json.JSONArray(),
+        outputRequirements = JSONObject(),
+        permissionManifest = JSONObject(),
+        retryPolicy = JSONObject()
+    )
+
+    private fun result(id: String = "task-00000001") = PeeLinkResult(
+        taskId = id,
+        status = PeeLinkStatus.COMPLETED,
+        startedAt = now,
+        completedAt = now.plusSeconds(2),
+        executionDurationMs = 2000,
+        exitCode = 0,
+        structuredLogs = org.json.JSONArray(),
+        errors = org.json.JSONArray(),
+        testResults = org.json.JSONArray(),
+        changedFiles = org.json.JSONArray(),
+        artifactManifest = org.json.JSONArray(),
+        retryable = false
+    )
+
+    private fun approvalTask() = task().copy(
+        executionSteps = org.json.JSONArray().put(
+            JSONObject().put("type", "run_python").put("source", "print('approved')")
+        ),
+        permissionManifest = JSONObject().put("allow_python_execution", true)
+    )
+
+    private fun needsApprovalResult() = PeeLinkResult(
+        taskId = "task-00000001",
+        status = PeeLinkStatus.NEEDS_APPROVAL,
+        startedAt = null,
+        completedAt = now,
+        executionDurationMs = null,
+        exitCode = null,
+        structuredLogs = org.json.JSONArray(),
+        errors = org.json.JSONArray(),
+        testResults = org.json.JSONArray(),
+        changedFiles = org.json.JSONArray(),
+        artifactManifest = org.json.JSONArray(),
+        retryable = false
+    )
+
+    private fun contentResponse(value: String, sha: String = "blob-sha") =
+        GitHubHttpResponse(200, JSONObject()
+            .put("encoding", "base64")
+            .put("content", Base64Wire.encode(value.toByteArray(Charsets.UTF_8)))
+            .put("sha", sha)
+            .toString())
+
+    @Test
+    fun readsOnlyMatchingExplicitCancellationControlMarker() {
+        val control = JSONObject().put("protocol_version", "1.0").put("task_id", "task-00000001").put("action", "cancel")
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json?ref=main"))
+            contentResponse(control.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertTrue(client.isCancellationRequested("task-00000001"))
+    }
+
+    @Test
+    fun missingCancellationControlMeansContinue() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertFalse(client.isCancellationRequested("task-00000001"))
+    }
+
+    @Test
+    fun rejectsCancellationMarkerForDifferentTask() {
+        val control = JSONObject().put("protocol_version", "1.0").put("task_id", "task-00000002").put("action", "cancel")
+        val transport = FakeTransport { _, _, _ -> contentResponse(control.toString()) }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertThrows(IllegalArgumentException::class.java) { client.isCancellationRequested("task-00000001") }
+    }
+    @Test
+    fun persistsExecutionJournalUntilOutcomeIsDurablyCached() {
+        val ledger = FakeLedger()
+        ledger.markExecutionStarted("idem-00000001")
+        assertTrue(ledger.isExecutionInProgress("idem-00000001"))
+        ledger.cacheResult("idem-00000001", result())
+        ledger.clearExecutionStarted("idem-00000001")
+        assertFalse(ledger.isExecutionInProgress("idem-00000001"))
+        assertEquals(PeeLinkStatus.COMPLETED, ledger.cachedResult("idem-00000001")?.status)
+    }
+
+    @Test
+    fun listsAndValidatesInboxTasks() {
+        val expected = task()
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                method == "GET" && path.contains("/inbox?") ->
+                    GitHubHttpResponse(200, """[{"type":"file","name":"task-00000001.json"}]""")
+                method == "GET" && path.contains("/inbox/task-00000001.json?") ->
+                    contentResponse(expected.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val tasks = client.listInboxTasks()
+
+        assertEquals(1, tasks.size)
+        assertEquals(expected.taskId, tasks.single().taskId)
+        assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
+    }
+
+
+    @Test
+    fun readsPublishedResultAndChecksTaskIdentity() {
+        val expected = result()
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json?ref=main"))
+            contentResponse(expected.toJson().toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(PeeLinkStatus.COMPLETED, client.readResult("task-00000001")?.status)
+    }
+
+    @Test
+    fun missingDependencyResultIsNotConsideredCompleted() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(null, client.readResult("task-00000002"))
+    }
+
+    @Test
+    fun rejectsResultWhoseTaskIdDoesNotMatchRequestedPath() {
+        val other = result("task-00000002")
+        val transport = FakeTransport { _, _, _ -> contentResponse(other.toJson().toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.readResult("task-00000001")
+        }
+    }
+
+    @Test
+    fun treatsMissingInboxDirectoryAsEmptyQueue() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+        assertTrue(client.listInboxTasks().isEmpty())
+    }
+
+    @Test
+    fun skipsExpiredTaskWithoutStarvingValidSibling() {
+        val expired = task(expiry = now.minusSeconds(1))
+        val valid = task(id = "task-00000002")
+        val invalidEntries = mutableListOf<String>()
+        val transport = FakeTransport { method, path, _ ->
+            when {
+                method == "GET" && path.contains("/inbox?") ->
+                    GitHubHttpResponse(200, """[
+                        {"type":"file","name":"task-00000001.json"},
+                        {"type":"file","name":"task-00000002.json"}
+                    ]""")
+                path.contains("task-00000001.json") -> contentResponse(expired.toJson().toString())
+                path.contains("task-00000002.json") -> contentResponse(valid.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now },
+            onInvalidInboxEntry = invalidEntries::add
+        )
+
+        val tasks = client.listInboxTasks()
+
+        assertEquals(listOf(valid.taskId), tasks.map { it.taskId })
+        assertEquals(listOf(expired.taskId), invalidEntries)
+    }
+
+    @Test
+    fun rejectsTaskThatExpiresAfterInboxDiscoveryBeforeClaim() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(),
+            { now.plusSeconds(601) }
+        )
+
+        try {
+            client.claimTask(task(expiry = now.plusSeconds(600)), "device-0000001")
+            fail("Expired task must not be claimed")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message!!.contains("expired"))
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun createsClaimMarkerAndPersistsIdempotencyKey() {
+        val ledger = FakeLedger()
+        val transport = FakeTransport { method, path, body ->
+            assertEquals("PUT", method)
+            assertTrue(path.endsWith("/bridge/v1/claimed/task-00000001.json"))
+            val request = JSONObject(body!!)
+            assertEquals("PEE Link: claim task-00000001", request.getString("message"))
+            assertEquals("main", request.getString("branch"))
+            val envelopeJson = String(
+                java.util.Base64.getDecoder().decode(request.getString("content")),
+                Charsets.UTF_8
+            )
+            val envelope = JSONObject(envelopeJson)
+            assertEquals("device-0000001", envelope.getString("claimed_by"))
+            assertEquals("task-00000001", envelope.getString("task_id"))
+            assertEquals("idem-00000001", envelope.getString("idempotency_key"))
+            assertEquals("1.0", envelope.getString("protocol_version"))
+            GitHubHttpResponse(201, """{"commit":{"sha":"claim-commit"}}""")
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(PeeLinkClaimOutcome.CLAIMED, client.claimTask(task(), "device-0000001"))
+        assertTrue(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+        assertEquals(1, transport.calls.size)
+    }
+
+    @Test
+    fun recognizesClaimAlreadyOwnedByThisDeviceAfterRestart() {
+        val ledger = FakeLedger()
+        val envelope = JSONObject()
+            .put("claimed_by", "device-0000001")
+            .put("task_id", "task-00000001")
+        val transport = FakeTransport { method, path, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(
+            PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE,
+            client.claimTask(task(), "device-0000001")
+        )
+        assertTrue(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+    @Test
+    fun completedIdempotencyKeyCannotBeClaimedAgain() {
+        val ledger = FakeLedger().apply { recordCompleted("idem-00000001") }
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(PeeLinkClaimOutcome.ALREADY_PROCESSED, client.claimTask(task(), "device-0000001"))
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun doesNotTakeClaimOwnedByAnotherDevice() {
+        val ledger = FakeLedger()
+        val envelope = JSONObject().put("claimed_by", "device-other-001")
+        val transport = FakeTransport { method, _, _ ->
+            if (method == "PUT") GitHubHttpResponse(422, "already exists")
+            else contentResponse(envelope.toString())
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals(
+            PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE,
+            client.claimTask(task(), "device-0000001")
+        )
+        assertFalse(ledger.isClaimed("idem-00000001"))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+        assertTrue(ledger.isClaimedByAnotherDevice("task-00000001"))
+    }
+
+    @Test
+    fun inspectsOldRemoteClaimAsStaleWithoutTakingItOver() {
+        val envelope = JSONObject()
+            .put("task_id", "task-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.minusSeconds(13 * 60L).toString())
+        val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val claim = client.inspectClaim("task-00000001")!!
+        assertEquals("device-other-001", claim.claimedBy)
+        assertTrue(claim.isStale(now))
+        assertEquals(13L, claim.ageMinutes(now))
+        assertEquals(1, transport.calls.size)
+    }
+
+    @Test
+    fun unknownOrFutureClaimTimestampIsNeverClassifiedAsStale() {
+        val missingTimestamp = PeeLinkClaimInspection("task-00000001", "device-other-001", null)
+        val futureTimestamp = PeeLinkClaimInspection(
+            "task-00000001", "device-other-001", now.plusSeconds(60)
+        )
+        assertFalse(missingTimestamp.isStale(now))
+        assertFalse(futureTimestamp.isStale(now))
+    }
+
+    @Test
+    fun publishesNewResultToResultsDirectory() {
+        val ledger = FakeLedger().apply { cacheResult("idem-00000001", result()) }
+        val transport = FakeTransport { method, path, body ->
+            when {
+                method == "GET" -> GitHubHttpResponse(404, "not found")
+                method == "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    val decoded = String(Base64Wire.decode(payload.getString("content")), Charsets.UTF_8)
+                    assertEquals("completed", JSONObject(decoded).getString("status"))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"result-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, ledger, { now })
+
+        assertEquals("result-commit", client.publishResult(result(), "idem-00000001"))
+        assertTrue(ledger.isCompleted("idem-00000001"))
+        assertEquals("task-00000001", ledger.cachedResult("idem-00000001")?.taskId)
+    }
+
+    @Test
+    fun publishesRunningStateWithoutMarkingTaskCompleted() {
+        val ledger = FakeLedger()
+        val running = PeeLinkResult(
+            taskId = "task-00000001",
+            status = PeeLinkStatus.RUNNING,
+            startedAt = now,
+            completedAt = null,
+            executionDurationMs = null,
+            exitCode = null,
+            structuredLogs = org.json.JSONArray(),
+            errors = org.json.JSONArray(),
+            testResults = org.json.JSONArray(),
+            changedFiles = org.json.JSONArray(),
+            artifactManifest = org.json.JSONArray(),
+            retryable = true
+        )
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> GitHubHttpResponse(404, "not found")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/results/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    val decoded = String(
+                        Base64Wire.decode(payload.getString("content")),
+                        Charsets.UTF_8
+                    )
+                    assertEquals("running", JSONObject(decoded).getString("status"))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"running-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, ledger, { now }
+        )
+
+        assertEquals("running-commit", client.publishResult(running))
+        assertFalse(ledger.isCompleted("idem-00000001"))
+    }
+
+    @Test
+    fun updatesExistingResultUsingCurrentBlobSha() {
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> contentResponse(result().toJson().toString(), "existing-blob")
+                "PUT" -> {
+                    assertEquals("existing-blob", JSONObject(body!!).getString("sha"))
+                    GitHubHttpResponse(200, """{"commit":{"sha":"updated-result"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
+
+        assertEquals("updated-result", client.publishResult(result()))
+    }
+
+    @Test
+    fun uploadsBinaryArtifactUnderTaskScopedPath() {
+        val expectedBytes = byteArrayOf(0, 1, 2, 127, -1)
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> GitHubHttpResponse(404, "not found")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/artifacts/task-00000001/reports/output.bin"))
+                    val payload = JSONObject(body!!)
+                    assertArrayEquals(expectedBytes, Base64Wire.decode(payload.getString("content")))
+                    GitHubHttpResponse(201, """{"commit":{"sha":"artifact-commit"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        val manifest = client.uploadArtifact("task-00000001", "reports/output.bin", expectedBytes)
+        assertEquals("reports/output.bin", manifest.getString("path"))
+        assertEquals(5, manifest.getInt("size_bytes"))
+        assertEquals("artifact-commit", manifest.getString("commit_sha"))
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun artifactRetryUpdatesExistingFileUsingItsBlobSha() {
+        val bytes = byteArrayOf(10, 20, 30)
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> contentResponse("old", "artifact-existing-sha")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/artifacts/task-00000001/output.bin"))
+                    assertEquals("artifact-existing-sha", JSONObject(body!!).getString("sha"))
+                    assertArrayEquals(bytes, Base64Wire.decode(JSONObject(body).getString("content")))
+                    GitHubHttpResponse(200, """{"commit":{"sha":"artifact-updated"}}""")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertEquals(
+            "artifact-updated",
+            client.uploadArtifact("task-00000001", "output.bin", bytes).getString("commit_sha")
+        )
+    }
+
+    @Test
+    fun artifactUploadRejectsTraversalBeforeNetwork() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        try {
+            client.uploadArtifact("task-00000001", "../private.txt", byteArrayOf(1))
+            fail("Expected traversal path to be rejected")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun artifactUploadEnforcesPerFileLimitBeforeNetwork() {
+        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(500, "must not be called") }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        try {
+            client.uploadArtifact(
+                "task-00000001",
+                "output.bin",
+                ByteArray(PeeLinkGitHubQueueClient.MAX_ARTIFACT_BYTES + 1)
+            )
+            fail("Expected artifact size limit to be enforced")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun createsOneTimeRerunApprovalForTask() {
+        val transport = FakeTransport { method, path, body ->
+            when {
+                method == "GET" && path.contains("/bridge/v1/inbox/") ->
+                    contentResponse(approvalTask().toJson().toString())
+                method == "GET" && path.contains("/bridge/v1/results/") ->
+                    contentResponse(needsApprovalResult().toJson().toString())
+                method == "GET" -> GitHubHttpResponse(404, "not found")
+                method == "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    assertEquals("main", payload.getString("branch"))
+                    val marker = JSONObject(String(
+                        Base64Wire.decode(payload.getString("content")), Charsets.UTF_8
+                    ))
+                    assertEquals("1.0", marker.getString("protocol_version"))
+                    assertEquals("task-00000001", marker.getString("task_id"))
+                    assertEquals("approve_rerun", marker.getString("action"))
+                    assertTrue(marker.getString("approval_id").isNotBlank())
+                    Instant.parse(marker.getString("approved_at"))
+                    GitHubHttpResponse(201, "{}")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertTrue(client.createRerunApproval("task-00000001").isNotBlank())
+        assertEquals(4, transport.calls.size)
+    }
+
+    @Test
+    fun consumesRerunApprovalExactlyOnceUsingCurrentBlobSha() {
+        val pending = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("action", "approve_rerun")
+            .put("approval_id", "approval-0000001")
+            .put("approved_at", now.toString())
+        var consumed = false
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> {
+                    assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json?ref=main"))
+                    contentResponse(
+                        if (consumed) JSONObject(pending.toString())
+                            .put("action", "approval_consumed")
+                            .put("consumed_at", now.plusSeconds(1).toString()).toString()
+                        else pending.toString(),
+                        "approval-blob-sha"
+                    )
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    assertEquals("approval-blob-sha", payload.getString("sha"))
+                    val marker = JSONObject(String(
+                        Base64Wire.decode(payload.getString("content")), Charsets.UTF_8
+                    ))
+                    assertEquals("approval_consumed", marker.getString("action"))
+                    assertEquals("approval-0000001", marker.getString("approval_id"))
+                    consumed = true
+                    GitHubHttpResponse(200, "{}")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertTrue(client.consumeRerunApproval("task-00000001"))
+        assertFalse(client.consumeRerunApproval("task-00000001"))
+        assertEquals(3, transport.calls.size)
+    }
+
+    @Test
+    fun cannotReplacePendingApprovalOrCancellationMarker() {
+        listOf("approve_rerun", "cancel").forEach { action ->
+            val marker = JSONObject()
+                .put("protocol_version", "1.0")
+                .put("task_id", "task-00000001")
+                .put("action", action)
+            val transport = FakeTransport { method, path, _ ->
+                when {
+                    method == "GET" && path.contains("/bridge/v1/inbox/") ->
+                        contentResponse(approvalTask().toJson().toString())
+                    method == "GET" && path.contains("/bridge/v1/results/") ->
+                        contentResponse(needsApprovalResult().toJson().toString())
+                    method == "GET" -> contentResponse(marker.toString())
+                    else -> GitHubHttpResponse(500, "must not overwrite active control")
+                }
+            }
+            val client = PeeLinkGitHubQueueClient(
+                "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+            )
+            try {
+                client.createRerunApproval("task-00000001")
+                fail("An active control marker must not be overwritten")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("control request"))
+            }
+            assertEquals(3, transport.calls.size)
+        }
+    }
+
+    @Test
+    fun localRerunApprovalJournalSurvivesUntilExecutionStartIsDurable() {
+        val ledger = FakeLedger()
+        val key = "idem-00000001"
+
+        ledger.markPendingApprovedRerun(key, "task-00000001")
+        assertTrue(ledger.hasPendingApprovedRerun(key, "task-00000001"))
+        assertFalse(ledger.hasPendingApprovedRerun(key, "task-00000002"))
+        // A crash before executionStarted is persisted leaves the approval
+        // available for the worker to resume the already-authorized attempt.
+        assertFalse(ledger.isExecutionInProgress(key))
+        assertTrue(ledger.hasPendingApprovedRerun(key, "task-00000001"))
+
+        ledger.markExecutionStarted(key)
+        ledger.clearPendingApprovedRerun(key, "task-00000001")
+        assertTrue(ledger.isExecutionInProgress(key))
+        assertFalse(ledger.hasPendingApprovedRerun(key, "task-00000001"))
+    }
+
+    @Test
+    fun base64WireRoundTripsUtf8AndPaddingCases() {
+        listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
+            assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
+        }
+    }
+}

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pee.local/schemas/peelink-result-v1.schema.json",
+  "title": "PEE Link Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "task_id",
+    "status",
+    "structured_logs",
+    "errors",
+    "test_results",
+    "changed_files",
+    "artifact_manifest",
+    "retryable"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{8,128}$"
+    },
+    "status": {
+      "enum": [
+        "queued",
+        "claimed",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "needs_approval"
+      ]
+    },
+    "started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "completed_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "execution_duration_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "exit_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "structured_logs": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "test_results": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "artifact_manifest": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "retryable": {
+      "type": "boolean"
+    }
+  }
+}

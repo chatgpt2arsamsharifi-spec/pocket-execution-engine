@@ -1,0 +1,804 @@
+package com.pocketexecutionengine.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import java.io.File
+import java.io.FileOutputStream
+import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun GitHubBuildPanel(
+    connected: Boolean,
+    clientId: String,
+    onStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tokenStore = remember(context) { GitHubTokenStore(context) }
+    var repositories by remember { mutableStateOf<List<GitHubRepository>>(emptyList()) }
+    var branches by remember { mutableStateOf<List<GitHubBranch>>(emptyList()) }
+    var selectedRepository by remember { mutableStateOf<GitHubRepository?>(null) }
+    var selectedBranch by remember { mutableStateOf<GitHubBranch?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var showRepositories by remember { mutableStateOf(false) }
+    var showBranches by remember { mutableStateOf(false) }
+    var showSyncWarning by remember { mutableStateOf(false) }
+    var showEmergencyStopConfirmation by remember { mutableStateOf(false) }
+    var showRerunApprovalConfirmation by remember { mutableStateOf(false) }
+    var approvingRerun by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var inspectingKotlin by remember { mutableStateOf(false) }
+    var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
+    var buildJob by remember { mutableStateOf<Job?>(null) }
+    var selectedBuildOperation by remember { mutableStateOf(BuildOperation.BUILD_AND_TEST) }
+    val bridgePreferences = remember(context) {
+        context.getSharedPreferences(PeeLinkQueueScheduler.PREFS, android.content.Context.MODE_PRIVATE)
+    }
+    var allowRemotePython by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_remote_python", false))
+    }
+    var allowArtifactUploads by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_artifact_uploads", false))
+    }
+    var bridgeEnabled by remember {
+        mutableStateOf(bridgePreferences.getBoolean("enabled", false))
+    }
+    var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
+    var resultTaskId by remember { mutableStateOf("") }
+    var fetchedResult by remember { mutableStateOf<PeeLinkResult?>(null) }
+    var fetchingResult by remember { mutableStateOf(false) }
+    var artifactDownloadStatus by remember { mutableStateOf("") }
+    var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
+
+    LaunchedEffect(context) {
+        val activityStore = PeeLinkQueueActivityStore(context)
+        while (true) {
+            queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
+            delay(3000)
+        }
+    }
+
+    fun client(): GitHubActionsClient {
+        val provider = GitHubAccessTokenProvider(
+            clientIdProvider = { clientId },
+            credentials = AndroidGitHubCredentialRepository(tokenStore)
+        )
+        return GitHubActionsClient({ provider() })
+    }
+
+    if (showSyncWarning) {
+        AlertDialog(
+            onDismissRequest = { showSyncWarning = false },
+            title = { Text("Publish workspace to GitHub?") },
+            text = {
+                Text(
+                    "Eligible files from the PEE workspace will be committed to the selected branch. " +
+                        "Common build folders and credential-like filenames are excluded, but this is not a secret scanner. " +
+                        "Review your workspace before publishing. Existing remote files are preserved and are not deleted."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSyncWarning = false
+                        val repository = selectedRepository
+                        val branch = selectedBranch
+                        if (repository != null && branch != null) {
+                            syncing = true
+                            scope.launch {
+                                try {
+                                    val provider = GitHubAccessTokenProvider(
+                                        clientIdProvider = { clientId },
+                                        credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                    )
+                                    val result = withContext(Dispatchers.IO) {
+                                        GitHubWorkspacePublisher({ provider() }).publish(
+                                            File(App.instance.filesDir, "pee-workspace"),
+                                            repository.fullName,
+                                            branch.name
+                                        )
+                                    }
+                                    buildStatus =
+                                        "Workspace published: ${result.fileCount} files, ${result.totalBytes} bytes\n" +
+                                            "Commit: ${result.commitSha}"
+                                    onStatus(buildStatus)
+                                } catch (error: Exception) {
+                                    buildStatus = "Workspace publish failed: ${error.message ?: error::class.java.simpleName}"
+                                    onStatus(buildStatus)
+                                } finally {
+                                    syncing = false
+                                }
+                            }
+                        }
+                    },
+                    enabled = !syncing && buildJob == null
+                ) { Text("Publish workspace") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSyncWarning = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRerunApprovalConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!approvingRerun) showRerunApprovalConfirmation = false },
+            title = { Text("Approve one rerun?") },
+            text = {
+                Text(
+                    "Only approve after reviewing the workspace and any side effects from the interrupted attempt. " +
+                        "This creates a one-time GitHub approval that PEE consumes before executing again. " +
+                        "If the app stops after consuming the approval but before safely starting, a new approval will be required."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !approvingRerun,
+                    onClick = {
+                        val taskId = fetchedResult?.taskId
+                        // Approvals must target the exact repository/branch configured
+                        // for the background queue, not merely the current picker.
+                        val repository = bridgePreferences.getString("repository", null)
+                        val branch = bridgePreferences.getString("branch", null)
+                        if (taskId != null && repository != null && branch != null) {
+                            approvingRerun = true
+                            scope.launch {
+                                try {
+                                    val provider = GitHubAccessTokenProvider(
+                                        clientIdProvider = { clientId },
+                                        credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                    )
+                                    val approvalId = withContext(Dispatchers.IO) {
+                                        PeeLinkGitHubQueueClient(
+                                            repository = repository,
+                                            branch = branch,
+                                            tokenProvider = { provider() },
+                                            ledger = SharedPreferencesPeeLinkTaskLedger(
+                                                context.getSharedPreferences(
+                                                    "pee_link_task_ledger",
+                                                    android.content.Context.MODE_PRIVATE
+                                                )
+                                            )
+                                        ).createRerunApproval(taskId)
+                                    }
+                                    showRerunApprovalConfirmation = false
+                                    if (bridgeEnabled) {
+                                        PeeLinkQueueScheduler.checkNow(context)
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check."
+                                    } else {
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it."
+                                    }
+                                    onStatus(buildStatus)
+                                } catch (error: Exception) {
+                                    buildStatus = "Could not approve rerun: ${error.message ?: error::class.java.simpleName}"
+                                    onStatus(buildStatus)
+                                } finally {
+                                    approvingRerun = false
+                                }
+                            }
+                        }
+                    }
+                ) { Text(if (approvingRerun) "Recording approval…" else "Approve one rerun") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !approvingRerun,
+                    onClick = { showRerunApprovalConfirmation = false }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showEmergencyStopConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showEmergencyStopConfirmation = false },
+            title = { Text("Emergency stop PEE Link?") },
+            text = {
+                Text(
+                    "This disables automatic polling and cancels queued, delayed-retry, and active PEE Link worker jobs on this device. " +
+                        "An executing Python step is terminated through the dedicated executor process when cancellation is delivered. " +
+                        "External side effects that already happened cannot be rolled back."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showEmergencyStopConfirmation = false
+                    PeeLinkQueueScheduler.emergencyStop(context)
+                    bridgeEnabled = false
+                    buildStatus = "EMERGENCY STOP: PEE Link polling and worker jobs were cancelled on this device."
+                    onStatus(buildStatus)
+                }) { Text("Stop all PEE Link work") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmergencyStopConfirmation = false }) { Text("Keep running") }
+            }
+        )
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Repository and build worker", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "GitHub is used to select a repository revision and request builds. Sync the local workspace to the selected branch before dispatching if the build should include uncommitted PEE changes.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedButton(
+                onClick = {
+                    inspectingKotlin = true
+                    scope.launch {
+                        try {
+                            val report = withContext(Dispatchers.IO) {
+                                KotlinProjectInspector.inspect(File(App.instance.filesDir, "pee-workspace"))
+                            }
+                            kotlinReport = report
+                            buildStatus = buildString {
+                                append(if (report.isAndroidProject) "Android/Kotlin project detected" else if (report.isGradleProject) "Gradle/Kotlin project detected" else "Project inspected")
+                                append("\nKotlin source files: ${report.kotlinSourceFiles.size}")
+                                append("\nKotlin test files: ${report.kotlinTestFiles.size}")
+                                append("\nGradle Kotlin DSL files: ${report.gradleKotlinDslFiles.size}")
+                                append("\nSource lines: ${report.sourceLineCount}")
+                                report.diagnostics.take(5).forEach { append("\n• ").append(it) }
+                            }
+                            onStatus(buildStatus)
+                        } catch (error: Exception) {
+                            buildStatus = "Kotlin project inspection failed: ${error.message ?: error::class.java.simpleName}"
+                            onStatus(buildStatus)
+                        } finally {
+                            inspectingKotlin = false
+                        }
+                    }
+                },
+                enabled = !inspectingKotlin && !syncing && buildJob == null
+            ) { Text(if (inspectingKotlin) "Inspecting Kotlin project…" else "Inspect Kotlin / Android project") }
+            kotlinReport?.let { report ->
+                Text(
+                    "Local inspection: ${if (report.isAndroidProject) "Android" else if (report.isGradleProject) "Gradle" else "generic"} · " +
+                        "${report.kotlinSourceFiles.size} Kotlin sources · ${report.kotlinTestFiles.size} tests · " +
+                        "${report.gradleKotlinDslFiles.size} Gradle Kotlin DSL files",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text("Build mode", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    BuildOperation.BUILD_APK to "APK",
+                    BuildOperation.RUN_TESTS to "Tests",
+                    BuildOperation.BUILD_AND_TEST to "Build + tests"
+                ).forEach { (operation, label) ->
+                    OutlinedButton(
+                        onClick = { selectedBuildOperation = operation },
+                        enabled = buildJob == null && !loading && !syncing
+                    ) {
+                        Text(if (selectedBuildOperation == operation) "✓ $label" else label)
+                    }
+                }
+            }
+            Button(
+                onClick = {
+                    loading = true
+                    scope.launch {
+                        try {
+                            val found = withContext(Dispatchers.IO) { client().listAccessibleRepositories() }
+                            repositories = found
+                            showRepositories = false
+                            showBranches = false
+                            if (selectedRepository == null) {
+                                selectedRepository = found.firstOrNull {
+                                    it.fullName.equals("minabeygani3-cmd/pocket-execution-engine", ignoreCase = true)
+                                } ?: found.firstOrNull()
+                            }
+                            buildStatus = "Loaded ${found.size} repositories (GitHub API first page, up to 100)."
+                            selectedRepository?.let { repo ->
+                                val foundBranches = withContext(Dispatchers.IO) { client().listBranches(repo.fullName) }
+                                branches = foundBranches
+                                selectedBranch = foundBranches.firstOrNull { it.name == repo.defaultBranch }
+                                    ?: foundBranches.firstOrNull()
+                            }
+                        } catch (error: Exception) {
+                            buildStatus = "Repository discovery failed: ${error.message ?: error::class.java.simpleName}"
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                enabled = connected && !loading && buildJob == null && clientId.isNotBlank()
+            ) { Text(if (loading) "Loading repositories…" else "Load repositories") }
+
+            if (repositories.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { showRepositories = !showRepositories },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading && buildJob == null
+                ) { Text(if (showRepositories) "Hide repositories" else "Choose repository (${repositories.size} loaded)") }
+                if (showRepositories) LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
+                    items(repositories, key = { it.fullName }) { repository ->
+                        OutlinedButton(
+                            onClick = {
+                                selectedRepository = repository
+                                showRepositories = false
+                                showBranches = true
+                                selectedBranch = null
+                                branches = emptyList()
+                                loading = true
+                                scope.launch {
+                                    try {
+                                        val found = withContext(Dispatchers.IO) {
+                                            client().listBranches(repository.fullName)
+                                        }
+                                        branches = found
+                                        selectedBranch = found.firstOrNull { it.name == repository.defaultBranch }
+                                            ?: found.firstOrNull()
+                                        buildStatus = "Loaded ${found.size} branches for ${repository.fullName} (first page, up to 100)."
+                                    } catch (error: Exception) {
+                                        buildStatus = "Branch discovery failed: ${error.message ?: error::class.java.simpleName}"
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !loading && buildJob == null
+                        ) {
+                            Text(
+                                (if (selectedRepository?.fullName == repository.fullName) "✓ " else "") +
+                                    repository.fullName + if (repository.isPrivate) " · private" else " · public"
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (branches.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { showBranches = !showBranches },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !loading && buildJob == null
+                ) { Text(if (showBranches) "Hide branches" else "Choose branch (${branches.size} loaded)") }
+                if (showBranches) LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)) {
+                    items(branches, key = { it.name }) { branch ->
+                        OutlinedButton(
+                            onClick = { selectedBranch = branch },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = buildJob == null
+                        ) {
+                            Text(
+                                (if (selectedBranch?.name == branch.name) "✓ " else "") + branch.name
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "Selected: ${selectedRepository?.fullName ?: "none"} / ${selectedBranch?.name ?: "no branch"}",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("PEE Link automatic task queue", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowRemotePython,
+                            onCheckedChange = { enabled ->
+                                allowRemotePython = enabled
+                                bridgePreferences.edit().putBoolean("allow_remote_python", enabled).commit()
+                                if (!enabled && bridgeEnabled) {
+                                    PeeLinkQueueScheduler.disable(context)
+                                    bridgeEnabled = false
+                                    buildStatus = "Automatic queue paused. Remote Python execution permission was disabled."
+                                }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow remote Python execution")
+                            Text(
+                                "Only enable for tasks from a repository you trust. Python runs with PEE app permissions and is not an OS sandbox.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowArtifactUploads,
+                            onCheckedChange = { enabled ->
+                                allowArtifactUploads = enabled
+                                bridgePreferences.edit().putBoolean("allow_artifact_uploads", enabled).commit()
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow task artifact uploads")
+                            Text(
+                                "Off by default. Uploads require this device setting, task permission_manifest.allow_artifact_upload=true, and exact output_requirements.include_paths entries.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Text(
+                        if (bridgeEnabled) "Automatic polling enabled · WorkManager checks about every 15 minutes when network is available."
+                        else "Automatic polling is off.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (queueActivity.isNotEmpty()) {
+                        Text("Recent queue activity", style = MaterialTheme.typography.labelLarge)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(queueActivity, key = { it.taskId }) { item ->
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(item.status.uppercase(), style = MaterialTheme.typography.labelMedium)
+                                            Text(
+                                                item.updatedAt.toString().replace("T", " ").take(19),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                        Text("Task: ${item.taskId}", style = MaterialTheme.typography.bodySmall)
+                                        if (item.detail.isNotBlank()) {
+                                            Text(item.detail, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("No queue activity recorded on this device yet.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Retrieve a Task Result", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(
+                        value = resultTaskId,
+                        onValueChange = { resultTaskId = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("PEE Link Task ID") },
+                        placeholder = { Text("task-00000001") }
+                    )
+                    Button(
+                        onClick = {
+                            val repository = selectedRepository
+                            val branch = selectedBranch
+                            if (repository != null && branch != null) {
+                                fetchingResult = true
+                                fetchedResult = null
+                                artifactDownloadStatus = ""
+                                scope.launch {
+                                    try {
+                                        val provider = GitHubAccessTokenProvider(
+                                            clientIdProvider = { clientId },
+                                            credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                        )
+                                        val loaded = withContext(Dispatchers.IO) {
+                                            PeeLinkResultReader(
+                                                repository.fullName, branch.name, { provider() }
+                                            ).readResult(resultTaskId.trim())
+                                        }
+                                        fetchedResult = loaded
+                                        buildStatus = if (loaded == null) {
+                                            "No Result has been published for Task $resultTaskId yet."
+                                        } else {
+                                            "Task ${loaded.taskId}: ${loaded.status.wireValue}"
+                                        }
+                                        onStatus(buildStatus)
+                                    } catch (error: Exception) {
+                                        buildStatus = "Result retrieval failed: ${error.message ?: error::class.java.simpleName}"
+                                        onStatus(buildStatus)
+                                    } finally {
+                                        fetchingResult = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = connected && !fetchingResult && !loading && clientId.isNotBlank() &&
+                            selectedRepository != null && selectedBranch != null &&
+                            resultTaskId.trim().matches(Regex("[A-Za-z0-9._:-]{8,128}"))
+                    ) { Text(if (fetchingResult) "Retrieving Result…" else "Fetch Task Result") }
+
+                    fetchedResult?.let { handoff ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Result: ${handoff.status.wireValue.uppercase()}", style = MaterialTheme.typography.titleSmall)
+                                Text("Task: ${handoff.taskId}", style = MaterialTheme.typography.bodySmall)
+                                Text("Exit code: ${handoff.exitCode?.toString() ?: "not available"} · Duration: ${handoff.executionDurationMs?.let { "${it} ms" } ?: "not available"}", style = MaterialTheme.typography.bodySmall)
+                                Text("Changed files: ${handoff.changedFiles.length()} · Errors: ${handoff.errors.length()} · Artifacts: ${handoff.artifactManifest.length()}", style = MaterialTheme.typography.bodySmall)
+                                if (handoff.status == PeeLinkStatus.NEEDS_APPROVAL) {
+                                    Text(
+                                        "Execution was interrupted and its outcome is ambiguous. Review workspace changes and external side effects before authorizing another attempt.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    OutlinedButton(
+                                        onClick = { showRerunApprovalConfirmation = true },
+                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank()
+                                    ) { Text("Approve one-time rerun…") }
+                                }
+                                if (handoff.structuredLogs.length() > 0) {
+                                    Text("Structured logs", style = MaterialTheme.typography.labelMedium)
+                                    (0 until minOf(handoff.structuredLogs.length(), 8)).forEach { index ->
+                                        Text(handoff.structuredLogs.optJSONObject(index)?.toString() ?: handoff.structuredLogs.opt(index).toString(), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (handoff.errors.length() > 0) {
+                                    Text("Errors", style = MaterialTheme.typography.labelMedium)
+                                    (0 until minOf(handoff.errors.length(), 8)).forEach { index ->
+                                        Text(handoff.errors.optJSONObject(index)?.toString() ?: handoff.errors.opt(index).toString(), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (handoff.artifactManifest.length() > 0) {
+                                    Text("Verified output artifacts", style = MaterialTheme.typography.labelMedium)
+                                    (0 until handoff.artifactManifest.length()).forEach { index ->
+                                        val entry = handoff.artifactManifest.optJSONObject(index)
+                                        if (entry != null) {
+                                            Text("${entry.optString("path")} · ${entry.optLong("size_bytes")} bytes", style = MaterialTheme.typography.bodySmall)
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val repository = selectedRepository
+                                                    val branch = selectedBranch
+                                                    if (repository != null && branch != null) {
+                                                        scope.launch {
+                                                            try {
+                                                                val provider = GitHubAccessTokenProvider(
+                                                                    clientIdProvider = { clientId },
+                                                                    credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                                                )
+                                                                val bytes = withContext(Dispatchers.IO) {
+                                                                    PeeLinkResultReader(
+                                                                        repository.fullName, branch.name, { provider() }
+                                                                    ).downloadArtifact(handoff.taskId, JSONObject(entry.toString()))
+                                                                }
+                                                                val workspace = File(App.instance.filesDir, "pee-workspace")
+                                                                val relative = "bridge-downloads/${handoff.taskId}/${entry.getString("path")}"
+                                                                val target = File(workspace, relative).canonicalFile
+                                                                val root = workspace.canonicalFile
+                                                                check(target.path.startsWith(root.path + File.separator)) {
+                                                                    "Artifact destination escapes the PEE workspace"
+                                                                }
+                                                                withContext(Dispatchers.IO) {
+                                                                    check(target.parentFile?.let { it.exists() || it.mkdirs() } == true) {
+                                                                        "Could not create artifact download directory"
+                                                                    }
+                                                                    FileOutputStream(target).use { it.write(bytes) }
+                                                                }
+                                                                artifactDownloadStatus = "Verified and saved: ${target.relativeTo(root).path}"
+                                                                onStatus(artifactDownloadStatus)
+                                                            } catch (error: Exception) {
+                                                                artifactDownloadStatus = "Artifact download failed: ${error.message ?: error::class.java.simpleName}"
+                                                                onStatus(artifactDownloadStatus)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                enabled = connected && !fetchingResult && clientId.isNotBlank()
+                                            ) { Text("Verify and save artifact") }
+                                        }
+                                    }
+                                }
+                                if (artifactDownloadStatus.isNotBlank()) {
+                                    Text(artifactDownloadStatus, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val repository = selectedRepository
+                                val branch = selectedBranch
+                                if (repository != null && branch != null) {
+                                    try {
+                                        PeeLinkQueueScheduler.configure(
+                                            context = context,
+                                            repository = repository.fullName,
+                                            branch = branch.name,
+                                            clientId = clientId,
+                                            allowRemotePython = allowRemotePython,
+                                            allowArtifactUploads = allowArtifactUploads,
+                                            enabled = true
+                                        )
+                                        bridgeEnabled = true
+                                        buildStatus = "PEE Link automatic queue enabled for ${repository.fullName}@${branch.name}. Background checks use Android WorkManager's 15-minute minimum interval."
+                                        onStatus(buildStatus)
+                                    } catch (error: Exception) {
+                                        buildStatus = "Could not enable PEE Link: ${error.message}"
+                                        onStatus(buildStatus)
+                                    }
+                                }
+                            },
+                            enabled = connected && allowRemotePython && clientId.isNotBlank() &&
+                                selectedRepository != null && selectedBranch != null && !syncing
+                        ) { Text(if (bridgeEnabled) "Update queue" else "Enable queue") }
+                        OutlinedButton(
+                            onClick = {
+                                PeeLinkQueueScheduler.checkNow(context)
+                                buildStatus = "A queue check was scheduled."
+                                onStatus(buildStatus)
+                            },
+                            enabled = connected && bridgeEnabled && allowRemotePython
+                        ) { Text("Check now") }
+                        OutlinedButton(
+                            onClick = {
+                                PeeLinkQueueScheduler.disable(context)
+                                bridgeEnabled = false
+                                buildStatus = "PEE Link automatic queue disabled."
+                                onStatus(buildStatus)
+                            },
+                            enabled = bridgeEnabled
+                        ) { Text("Disable") }
+                        OutlinedButton(
+                            onClick = { showEmergencyStopConfirmation = true },
+                            enabled = bridgeEnabled
+                        ) { Text("Emergency stop") }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { showSyncWarning = true },
+                    enabled = connected && !syncing && buildJob == null &&
+                        selectedRepository != null && selectedBranch != null
+                ) { Text(if (syncing) "Publishing…" else "Sync workspace") }
+                Button(
+                    onClick = {
+                        val repository = selectedRepository ?: return@Button
+                        val branch = selectedBranch ?: return@Button
+                        val operation = selectedBuildOperation
+                        buildJob = scope.launch {
+                            try {
+                                buildStatus = "Dispatching ${operation.wireValue} for ${repository.fullName}@${branch.name}…"
+                                val api = client()
+                                val receipt = withContext(Dispatchers.IO) {
+                                    api.dispatchBuild(repository.fullName, branch.name, operation)
+                                }
+                                buildStatus = "Accepted. Request ID: ${receipt.requestId}. Finding workflow run…"
+                                var run: GitHubWorkflowRun? = null
+                                for (attempt in 0 until 12) {
+                                    run = withContext(Dispatchers.IO) { api.findDispatchedRun(receipt) }
+                                    if (run != null) break
+                                    if (attempt < 11) delay(2500)
+                                }
+                                val matched = run ?: throw IllegalStateException(
+                                    "GitHub accepted the dispatch, but the matching run was not visible yet. Request ID: ${receipt.requestId}"
+                                )
+                                buildStatus = "Run #${matched.id}: ${matched.status}. ${matched.htmlUrl}"
+                                var finished = matched
+                                var elapsedSeconds = 0
+                                while (finished.status != "completed" && elapsedSeconds < 1800) {
+                                    delay(8000)
+                                    elapsedSeconds += 8
+                                    finished = withContext(Dispatchers.IO) {
+                                        api.getRun(repository.fullName, matched.id)
+                                    }
+                                    buildStatus = "Run #${finished.id}: ${finished.status} · ${elapsedSeconds}s elapsed"
+                                }
+                                if (finished.status == "completed") {
+                                    val jobs = withContext(Dispatchers.IO) {
+                                        api.getRunJobs(repository.fullName, finished.id)
+                                    }
+                                    val details = jobs.joinToString("\n") { job ->
+                                        "${job.name}: ${job.conclusion ?: job.status}"
+                                    }
+                                    buildStatus = "Run #${finished.id}: ${finished.conclusion ?: "completed"}\n$details\n${finished.htmlUrl}"
+                                    onStatus(buildStatus)
+                                    if (finished.conclusion == "success" && operation != BuildOperation.RUN_TESTS) {
+                                        val artifact = withContext(Dispatchers.IO) {
+                                            api.getRunArtifacts(repository.fullName, finished.id)
+                                                .firstOrNull {
+                                                    it.name == "pocket-execution-engine-debug" && !it.expired
+                                                }
+                                        }
+                                        if (artifact == null) {
+                                            buildStatus += "\nNo downloadable debug APK artifact was found for this run."
+                                        } else {
+                                            buildStatus += "\nDownloading APK artifact…"
+                                            onStatus(buildStatus)
+                                            val provider = GitHubAccessTokenProvider(
+                                                clientIdProvider = { clientId },
+                                                credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                            )
+                                            val downloaded = withContext(Dispatchers.IO) {
+                                                GitHubArtifactDownloader({ provider() }).downloadAndExtract(
+                                                    repository.fullName,
+                                                    artifact.id,
+                                                    File(App.instance.filesDir, "pee-workspace/build-artifacts")
+                                                )
+                                            }
+                                            val apkPaths = downloaded.apkFiles.joinToString("\n") { it.absolutePath }
+                                            buildStatus += "\nAPK saved locally:\n$apkPaths"
+                                            if (downloaded.metadataFiles.isNotEmpty()) {
+                                                buildStatus += "\nBuild metadata: ${downloaded.metadataFiles.first().absolutePath}"
+                                            }
+                                        }
+                                    }
+                                    onStatus(buildStatus)
+                                } else {
+                                    buildStatus = "Run #${finished.id} is still active after 30 minutes. Monitoring stopped; GitHub continues independently."
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                buildStatus = "Build request failed: ${error.message ?: error::class.java.simpleName}"
+                                onStatus(buildStatus)
+                            } finally {
+                                buildJob = null
+                            }
+                        }
+                    },
+                    enabled = connected && buildJob == null && !loading && !syncing &&
+                        selectedRepository != null && selectedBranch != null
+                ) {
+                    Text(
+                        if (buildJob != null) "Build running…"
+                        else when (selectedBuildOperation) {
+                            BuildOperation.BUILD_APK -> "Build APK"
+                            BuildOperation.RUN_TESTS -> "Run Kotlin / Android tests"
+                            BuildOperation.BUILD_AND_TEST -> "Build and test"
+                        }
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        buildJob?.cancel()
+                        buildJob = null
+                        buildStatus = "Stopped monitoring. Any already-dispatched GitHub workflow continues independently."
+                    },
+                    enabled = buildJob != null
+                ) { Text("Stop monitoring") }
+            }
+            Text(buildStatus, style = MaterialTheme.typography.bodySmall)
+            if (!connected) {
+                Text("Connect GitHub above to enable repository discovery and build dispatch.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}

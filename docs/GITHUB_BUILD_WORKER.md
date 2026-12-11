@@ -1,0 +1,309 @@
+# GitHub Actions build worker
+
+## Current implementation
+
+`GitHubActionsClient` is a narrow Android-side REST client for GitHub repository discovery and the repository's existing `android-ci.yml` workflow. It can list repositories visible to the authorized user (including private repositories when the granted installation/user permissions allow it), list branches for a selected repository, and supports only the fixed build operations:
+
+- `build_apk`
+- `run_tests`
+- `build_and_test`
+
+It can dispatch a workflow, correlate the accepted dispatch with a unique request ID, read workflow run state, inspect jobs and steps, and list run artifacts. The app includes a repository/branch picker, a fixed `build_and_test` dispatch action, and run monitoring. Repository and branch discovery follows GitHub API pages in batches of 100, stopping at the first short page. A hard safety cap of 20 pages (2,000 entries per collection) prevents unbounded requests; reaching that cap returns an explicit error rather than silently presenting a truncated list. It does not accept arbitrary shell commands or arbitrary Gradle task strings.
+
+The workflow's `run-name` includes the request ID. This is necessary because GitHub's workflow-dispatch endpoint returns HTTP 204 without returning the created run ID. PEE uses the run's display title to correlate the request instead of guessing based only on timestamps.
+
+## Authentication boundary
+
+The client receives a token through an injected provider. No token is hard-coded or logged by this client.
+
+`GitHubTokenStore` persists access and refresh credentials only as AES-GCM ciphertext in app-private preferences. Its AES-256 key is generated and retained by Android Keystore; the stored IV and ciphertext are authenticated with a versioned associated-data value. The store supports save, read, and clear, and an Android instrumented test checks round-trip behavior, plaintext absence, and clearing. `GitHubAccessTokenProvider` returns unexpired tokens and refreshes near-expiry access tokens, persists rotated refresh credentials, and fails clearly when refresh credentials are expired or missing. JVM tests cover the refresh policy. This protects credentials at rest but does not protect them from a compromised app process or a device owner with control of the running app.
+
+`GitHubAppDeviceFlowClient` implements GitHub App Device Flow request, polling-state parsing, slow-down interval handling, and refresh-token exchange. The client accepts an optional repository ID restriction and rejects any verification URL other than the fixed official GitHub device page. The Android UI now accepts the public Client ID, requests a device code, opens the fixed GitHub verification page, displays the user code, polls at the server-provided interval, persists approved credentials, and supports disconnect/credential clearing. Cancellation is handled explicitly. Device Flow must be enabled in the GitHub App registration before authorization can work. The UI paginates repository and branch discovery in batches of 100, up to a hard safety cap of 2,000 entries per collection; reaching the cap produces an explicit error rather than a silently incomplete list. It can dispatch the fixed `build_and_test` operation, correlate the workflow run by request ID, monitor the run, and show job conclusions. The app also includes an explicit-approval workspace publisher. It publishes a bounded snapshot of eligible files from the local workspace using Git Database blobs/tree/commit APIs, preserving remote files not represented locally and updating the selected branch without force-push. It limits the snapshot to 300 files, 5 MiB per file, and 20 MiB total by default. Common build folders and credential-like filenames are excluded, but these filename filters are not a secret scanner. The current build uses the source present on the selected GitHub branch, so the user must sync before dispatching if local changes should be included.
+
+The local Kotlin/Android project inspector is read-only. It detects Gradle/Android project structure, inventories production and test `.kt` files and Gradle Kotlin DSL files, extracts package declarations, counts source lines, and reports basic missing-wrapper/test diagnostics. It does not execute Kotlin or replace Gradle. Kotlin compilation and Android tests are performed by the selected GitHub Actions build worker in this iteration.
+
+After a successful build-and-test run, the app locates the non-expired `pocket-execution-engine-debug` artifact for that exact run and downloads it automatically. The downloader manually handles GitHub's HTTPS redirect and never forwards the bearer token to the artifact-storage host. It enforces compressed and expanded size limits, validates ZIP paths, and extracts only APK files and `build-info.json` into `pee-workspace/build-artifacts/run-<id>/`.
+
+The native app does not ship a GitHub App private key or client secret. Device Flow is being used as the public-client authorization path; the eventual UI must clearly identify the GitHub App and show the fixed official verification URL to reduce phishing confusion.
+
+The eventual authorization flow must use a user-authorized GitHub OAuth/App integration and Android Keystore-backed credential storage. Never request a GitHub password, scrape browser cookies, or place a token in source code or project files.
+
+The selected GitHub authorization must be able to access the chosen repository and dispatch Actions workflows. The exact least-privilege permission set must be verified against the chosen GitHub OAuth/App registration before enabling the feature. A token that can read repository contents but cannot dispatch workflows must produce a clear permission error.
+
+## Request lifecycle
+
+1. The user selects an authorized repository and branch.
+2. PEE syncs only the explicitly selected project files to that repository and branch.
+3. PEE dispatches one fixed operation with a unique request ID.
+4. PEE polls the workflow run using the request ID in its display title.
+5. PEE reads run status, job status, and bounded step details.
+6. PEE retrieves only artifacts belonging to that exact run.
+
+Artifact download and extraction, local Kotlin project inspection, repository discovery, explicit workspace publishing, and fixed build dispatch/monitoring are implemented in code, subject to CI and device validation. Bounded detailed log presentation, retry strategy, pagination for very large GitHub Contents API inbox/artifact listings, and a complete end-to-end local-workspace build lifecycle remain unfinished. The authentication UI and credential store still require successful emulator CI and physical-device validation. This remains a staged integration, not a finished end-to-end connection.
+
+## Security and reliability
+
+- Validate repository identifiers and workflow file names before requests.
+- Use HTTPS and GitHub's versioned REST API headers.
+- Store access and refresh credentials through `GitHubTokenStore`; never use plaintext preferences, source constants, logs, or workspace files.
+- Keep OAuth polling at or above the server-provided interval. Each `slow_down` response increases the next interval by five seconds.
+- Show only the fixed `https://github.com/login/device` verification URL, and clearly identify the GitHub App before the user authorizes it.
+- Run the credential-store instrumented tests on an Android emulator in CI.
+- Keep network operations off the Android main thread.
+- Never expose arbitrary shell or arbitrary workflow dispatch inputs.
+- Do not silently upload the workspace.
+- Tie every downloaded artifact to the selected workflow run and commit.
+- Treat logs and artifacts as untrusted project data.
+
+
+## PEE Link protocol foundation (v1)
+
+The first transport-neutral protocol contract is now defined independently of the GitHub Actions build-worker API.
+
+- Task model: `app/src/main/java/com/pocketexecutionengine/app/PeeLinkProtocol.kt`
+- Task JSON Schema: `protocol/peelink/v1/task.schema.json`
+- Result JSON Schema: `protocol/peelink/v1/result.schema.json`
+- JVM validation/serialization tests: `app/src/test/java/com/pocketexecutionengine/app/PeeLinkProtocolTest.kt`
+
+Both Task and Result carry `protocol_version: "1.0"`. Tasks include identity/idempotency keys, creation/expiry timestamps, operation type, project/input manifests, ordered execution steps, requested tests, output requirements, permissions, and retry policy. Results include lifecycle status, timing, exit code, structured logs, errors, test results, changed files, artifact manifest, and retryability.
+
+The Kotlin parser rejects unsupported protocol versions, malformed identifiers and operation names, invalid time windows, excessive step/test counts, invalid lifecycle timestamps, and completed results without a completion timestamp. Parsing is not authorization: the future Bridge must separately enforce expiry, idempotency, workspace boundaries, permission grants, file hashes/sizes, and approval requirements before any operation is dispatched.
+
+This commit establishes the wire contract only. It does not yet poll GitHub inboxes, claim tasks, execute Task steps, or publish Results. Those are subsequent Bridge phases. The protocol is designed to represent Python and Kotlin/Android work without treating either language as a special transport.
+
+
+## Task-wide execution deadline
+
+Each accepted Python Task receives one monotonic seven-minute budget covering the pre-execution workspace snapshot, executor binding, every Python step, and the post-execution snapshot. Before each step, PEE derives a whole-second per-step timeout from the remaining Task budget and passes the exact remaining millisecond deadline into the executor client. The client applies the tighter of the per-step safety timeout and the Task-wide deadline. If the outer deadline expires, coroutine cancellation reaches the pending Messenger request and terminates the dedicated executor process. This avoids granting a final step a fresh full timeout or a five-second grace beyond the Task budget. Android scheduling and process termination are best-effort OS operations; this is not a real-time guarantee.
+
+## Local emergency stop
+
+The PEE Link panel exposes an explicit **Emergency stop** action. It first persists the queue's disabled state, then cancels the periodic poll, immediate check, delayed retry, and every WorkManager request tagged as PEE Link execution. All queue requests carry the same tag so future worker entry points are included without relying only on their unique-work names. The worker also rechecks the persisted enabled flag between Tasks and includes it in the cooperative cancellation check between Python steps. Cancellation of an active coroutine reaches the executor client, which terminates the dedicated executor process where the platform permits. This is a local stop control, not a rollback mechanism: external side effects that already occurred cannot be undone, and Android process termination remains subject to OS scheduling.
+
+## Remote claim age detection and conservative recovery
+
+When another device owns a Task claim, PEE now reads the claim envelope's
+owner and `claimed_at` timestamp. A claim at least 12 minutes old with no terminal Result is surfaced
+as `stale_claim_review` in the local activity journal; younger claims remain
+`remote_claimed`. On each poll, PEE also reads the remote Result and reconciles
+completed, terminally failed, cancelled, retryable-failed, running, and
+`needs_approval` states into the local activity journal. Terminal Results mark
+the local idempotency ledger processed, so completed remote work is not
+repeated locally. Missing, malformed, or future timestamps are treated as
+unknown/fresh, never stale.
+
+This is deliberately detection-only. PEE does **not** delete or overwrite an
+old claim and does not automatically execute the Task on a second device.
+GitHub Contents API claim files are immutable create-only coordination markers
+in this implementation; they are not renewable leases with a robust
+compare-and-swap takeover protocol. A remote device may still be executing,
+offline, or have completed side effects before losing connectivity. Automatic
+takeover could therefore duplicate execution. The owner must inspect the
+remote device/workspace and published Result before any manual recovery. A
+retryable remote failure remains pending for the remote device's retry policy;
+`needs_approval` remains unresolved and is never marked completed.
+
+## Fair queue scheduling and priority aging
+
+Eligible Tasks are ordered by effective priority, then original creation time,
+then Task ID for deterministic tie-breaking. Effective priority starts at the
+Task's declared 0-100 priority and gains one point for each full minute waiting,
+capped at 100. This preserves priority for fresh work while ensuring an old
+low-priority Task can eventually reach the top instead of being starved forever.
+Future-scheduled Tasks and Tasks with unresolved dependencies are filtered out
+before ordering, so aging never bypasses their eligibility constraints.
+
+## PEE Link GitHub queue worker (first executable slice)
+
+The Android app now includes a WorkManager-backed queue consumer:
+
+- It polls the selected repository and branch under `bridge/v1/inbox/`.
+- Periodic background polling uses Android WorkManager's minimum interval of 15 minutes and requires network connectivity. Android battery policy can delay execution further; this is not instant delivery.
+- A manual "Check now" action schedules a one-time check.
+- Polling is disabled by default. The user must explicitly enable the queue and separately opt in to remote Python execution.
+- Disconnecting GitHub or disabling the remote-execution permission cancels scheduled queue work.
+- Only `operation_type: "run_python"` is currently supported. The Task must also request `permission_manifest.allow_python_execution: true`, target the default PEE workspace, contain no requested test suite, and provide 1-10 execution steps.
+- Each step has the shape `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step.
+- The worker executes through the existing embedded Python runtime and returns structured stdout, stderr, exit code, and error information.
+- The worker claims tasks using a create-only claim marker and publishes a `running` Result before starting local Python execution, so the remote queue can distinguish active work from an unprocessed inbox item.
+- Completed results are cached locally before upload, and publication retries reuse the cached result instead of re-running code.
+- A claim marker plus the `running` Result does not guarantee exactly-once execution. If the process dies after code side effects but before the completed Result is cached, a retry may execute the Task again.
+- One worker execution is serialized within the app process. Each poll cycle processes at most three supported tasks.
+- The app keeps a bounded local activity journal (latest 20 entries) with Task ID, lifecycle status, timestamp, and a short operational detail. It never stores Task source code or credentials in this journal.
+- The build panel refreshes this local activity view while visible, showing discovered, claimed, running, completed, failed, and worker-error states. This is a local device journal, not a server-side queue dashboard; it is refreshed from app-private preferences.
+
+**Execution security boundary:** Python execution is not an OS sandbox. Remote Python code runs with the PEE application's Android permissions and may access the app-private workspace and any capabilities available to the app, including network access. The feature is off by default and must only be enabled for a repository and task author the device owner trusts. The permission manifest is an additional per-task gate, not a substitute for the device-level opt-in.
+
+**Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
+
+The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, pagination beyond GitHub's contents response, or physical-device validation. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+
+### Workspace change reports and bounded artifact uploads
+
+After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files and 25 MiB total and excludes common build/cache folders, credential-like filenames, and common private/credential directories. These filename filters are not a secret scanner.
+
+Artifact transfer is separately opt-in at two levels:
+- The device owner must enable **Allow task artifact uploads** in the PEE queue panel. It is off by default.
+- The Task must set `permission_manifest.allow_artifact_upload: true` and provide exact workspace-relative file names in `output_requirements.include_paths`.
+
+Only changed or newly created files matching those exact paths are considered. Deleted files are reported but never uploaded. Paths are validated against traversal, absolute paths, symlinks, excluded build folders, and common credential-like names. Each file is limited to 512 KiB, total transfer per Task to 2 MiB, and no more than 20 paths can be requested by the schema. Binary files are uploaded byte-for-byte to `bridge/v1/artifacts/{task_id}/{relative_path}`; the Result's `artifact_manifest` records path, size, SHA-256, repository path, and commit SHA. Failed artifact transfers are reported in `errors` without silently changing the Task's Python exit code. Transient network/API failures leave the completed execution Result cached locally; WorkManager retries artifact publication from that cache instead of rerunning Python. Successful artifact metadata is cached before final Result publication, so a Result-upload retry does not need to upload unchanged outputs again. This is an allowlist and filename filter, not a content-based secret detector: Task authors must be trusted and output paths must be reviewed.
+
+The artifact pipeline currently publishes files to GitHub Contents paths rather than creating GitHub Actions run artifacts. GitHub remains a transport/storage surface; the code execution remains local on Android.
+
+
+## PEE Link Result retrieval and ChatGPT handoff
+
+`PeeLinkResultReader` is the read-only counterpart to the queue publisher:
+
+- `readResult(taskId)` reads `bridge/v1/results/{task_id}.json` from the selected repository and branch.
+- It returns `null` when no Result has been published yet, and preserves intermediate states such as `running`, `needs_approval`, and terminal states.
+- It parses the typed PEE Link Result, rejects unsupported protocol versions, and verifies that the Result's Task ID matches the requested path.
+- Result documents are bounded to 1 MiB before parsing.
+- `downloadArtifact(taskId, manifestEntry)` accepts one Result manifest entry, verifies the exact Task-scoped repository path, rejects traversal/absolute/unsupported path segments, enforces the 512 KiB per-file limit, and verifies both declared byte count and SHA-256 before returning bytes.
+- The reader talks only to the GitHub API transport. It does not follow artifact redirects or forward credentials to a third-party host.
+
+### ChatGPT-side retrieval workflow
+
+When the GitHub connector is available to the ChatGPT session, the assistant can read the Result file directly from the repository at `bridge/v1/results/{task_id}.json`, inspect its structured logs/errors/changed-files/artifact manifest, and fetch specific artifact files from the exact paths listed in that manifest. No user file copy is needed in this handoff. This connector read is distinct from the Android `PeeLinkResultReader`; the latter validates files for the PEE app.
+
+The current ChatGPT environment does not provide a native custom MCP connection to this Android app, and the GitHub connector does not wake or invoke the phone. The existing loop is therefore: ChatGPT publishes a Task to the GitHub inbox, the opted-in PEE worker discovers it on its WorkManager schedule, PEE executes locally and publishes the Result, and ChatGPT reads the Result through its GitHub connector. Polling may be delayed by Android battery policy. This is a working transport design, not proof of a live end-to-end phone session; device authorization and physical-device execution remain unverified.
+
+Tests cover missing and completed Results, intermediate running state, mismatched Task IDs, unsupported protocol versions, binary artifact retrieval, hash/size mismatch, traversal, wrong Task scope, and size limits.
+
+
+## Task authoring, priority, and dependency scheduling
+
+ChatGPT is the Task author in this workflow. For this conversation, the GitHub connection can create the Task JSON directly in `bridge/v1/inbox/{task_id}.json`; the Android app then discovers it through the configured queue. No separate ChatGPT agent or second AI account is part of the design.
+
+Optional scheduling fields in PEE Link v1:
+- `priority`: integer from 0 to 100; defaults to 50. Higher priority runs first.
+- `not_before`: optional ISO-8601 timestamp. The worker leaves the Task queued until this time.
+- `depends_on`: up to 10 unique Task IDs. Every dependency must have a published Result with status `completed` before this Task is eligible.
+
+Within the eligible set, ordering is priority descending, then creation time ascending, then Task ID for deterministic tie-breaking. Unsupported tasks are filtered before the per-cycle cap, so they do not starve supported work. The worker still processes at most three Tasks per poll cycle.
+
+ChatGPT authoring checklist:
+1. Generate unique Task ID and idempotency key.
+2. Set protocol version to `1.0`, a bounded expiry, project workspace `default`, and an explicitly supported operation.
+3. Include the exact execution steps and requested outputs.
+4. Set `permission_manifest.allow_python_execution=true` only when the user has enabled remote Python execution on the phone.
+5. Set artifact permission only when needed; the phone also requires its separate artifact-upload opt-in.
+6. Use `priority`, `not_before`, and `depends_on` only when the workflow needs them.
+7. Publish the JSON file to the selected inbox branch and report the Task ID. Then read its Result from `bridge/v1/results/{task_id}.json` when PEE publishes it.
+
+Dependency Tasks are gated on a completed Result, not merely on a claim or running marker. If a dependency fails or never publishes a completed Result, dependent Tasks remain queued. This first scheduler does not automatically cancel dependents or resolve dependency cycles; authors should only reference already-created Tasks and avoid cycles.
+
+
+## Dependency resolution and queue resilience
+
+## Adaptive queue wake-ups and fairness
+
+When a prerequisite completes during a poll, the worker detects whether any previously waiting Task depends on it and schedules a short continuation. The next worker re-reads GitHub Results and re-evaluates the dependency chain, avoiding the ordinary 15-minute periodic-poll delay. This is a separate WorkManager cycle, not an inline recursive execution; Android may still delay it due to battery and scheduler policy.
+
+
+A poll processes at most three Tasks claimed by this device, then schedules a short continuation when more eligible work remains. Tasks already completed locally do not consume that execution allowance. When a claim belongs to another device, the local ledger remembers that ownership and skips the Task on later polls, preventing remote claims from starving local work. Queue scans therefore continue past completed or remotely claimed entries until the local execution allowance is reached.
+
+The queue computes the earliest future wake-up across Task `not_before` timestamps and durable retry timestamps. A single persisted wake-up is maintained; a newly discovered earlier deadline replaces a later one, while a later deadline never postpones an earlier wake. Timestamp-specific WorkManager names allow a running wake worker to schedule its successor without replacing itself. Wake-ups remain subject to Android scheduling, network constraints, Doze, and battery policy, so they are not guaranteed exact-time alarms. Emergency Stop clears the persisted wake and cancels tagged queue work.
+
+
+The worker resolves each distinct dependency Result once per poll cycle. A dependent Task runs only after every prerequisite has a `completed` Result. Missing Results, queued/claimed/running prerequisites, retryable failures, and `needs_approval` remain in `dependency_wait`; they are not treated as success or as permanent failure. A cancelled prerequisite or a non-retryable failed prerequisite blocks a not-yet-started dependent Task: PEE publishes a terminal `failed` Result with a `dependency_not_completed` error naming each blocking Task. Tasks with a future `not_before` timestamp are shown as `scheduled_wait`.
+
+A malformed or expired individual inbox file is skipped and recorded as `invalid_task` in the local activity journal without starving valid sibling Tasks. Actual GitHub transport failures still fail the poll and use WorkManager's retry path. Missing dependency Results remain conservatively pending because the device cannot prove whether the prerequisite is merely delayed or unavailable.
+
+## PEE Link retry policy foundation
+
+Task-level retry policy is explicit and conservative. `retry_policy.max_attempts` counts total executions (including the first) and defaults to `1`, so a Task never repeats automatically unless its author opts in. The supported maximum is five attempts. Backoff starts at 60 seconds by default, doubles after each failed attempt, and is capped at one hour by default (hard maximum: 24 hours). Invalid or excessive policy values are rejected.
+
+The pure `PeeLinkRetryPolicy` decision engine distinguishes retryable failures from permanent failures and reports the next eligible timestamp. Permanent failures and exhausted attempt budgets are terminal. This policy is separate from WorkManager's transport retry: network/API failures should resume publication from the cached result and must not consume another Python execution attempt.
+
+This commit establishes and tests the bounded policy calculation. Durable attempt accounting, delayed rescheduling, cancellation checks, and end-to-end worker integration remain the next implementation slice; the current queue worker does not yet apply this policy to Python execution.
+
+
+## Task-level retry and recovery
+
+The queue worker now applies the Task retry policy to Python exit codes explicitly listed in `retry_policy.retry_on_exit_codes`. No exit code is retryable by default. The total attempt budget is bounded to 1–5 executions; the first attempt is included. Backoff is exponential and capped by the Task policy (defaults: 60 seconds initial, one hour maximum; absolute cap 24 hours).
+
+Attempt counters, cached execution Results, and the next retry timestamp are persisted in app-private SharedPreferences. A retry is scheduled as unique delayed WorkManager work with a network constraint, and the deadline is checked again before re-execution. A cached failed Result is retained until its retry becomes due, so ordinary polling does not cause early retries. Disabling the queue cancels the delayed retry work too.
+
+Only declared retryable exit codes are retried. Python exceptions and all other exit codes remain terminal unless the Task author explicitly includes their process exit code. GitHub transport failures remain WorkManager-level retries and use the cached Result rather than consuming another Python attempt. This remains at-least-once execution: a process crash after external side effects but before the result cache is committed can still repeat those side effects.
+
+Physical-device behavior, Doze timing, and real GitHub queue retry cycles remain unverified until tested on an Android device.
+
+## Task cancellation
+
+A Task can be cancelled by publishing a control document at
+`bridge/v1/control/{task_id}.json` on the selected queue branch:
+
+```json
+{
+  "protocol_version": "1.0",
+  "task_id": "task-00000001",
+  "action": "cancel"
+}
+```
+
+The device validates the protocol version and Task ID against the path. It
+checks for cancellation between Python execution steps and immediately after
+each step, and applies a pending cancellation before attempting recovery from
+`needs_approval`. Remote marker polling alone does not interrupt a step already
+in progress. The device's local Emergency Stop additionally cancels tagged
+WorkManager jobs and propagates coroutine cancellation to the dedicated
+executor process, which attempts to terminate an active Python run. A cancelled
+Task is published with status `cancelled`, is not retried, and its requested
+artifacts are not uploaded.
+
+
+## Crash-safe execution journal
+
+Before invoking local Python, the device synchronously persists an execution-started marker keyed by the Task idempotency key. After the structured execution result is durably cached, it clears that marker. If the app restarts and finds a marker without a cached result, the previous execution outcome is ambiguous: PEE publishes `needs_approval` and refuses automatic replay. This avoids silently repeating potentially non-idempotent side effects after a crash.
+
+This is intentionally conservative. It cannot reconstruct output lost in a crash between Python side effects and result persistence. The user must inspect workspace changes before explicitly authorizing another attempt. The guarantee remains at-least-once for the narrow crash window before the journal/result boundary, not exactly-once execution.
+
+
+## Explicit one-time rerun approval
+
+A Task in `needs_approval` is never replayed merely because it remains in the inbox. After reviewing the workspace and any external side effects, the user can choose **Approve one-time rerun** in the Result panel. PEE writes a control marker at `bridge/v1/control/{task_id}.json`:
+
+```json
+{
+  "protocol_version": "1.0",
+  "task_id": "task-00000001",
+  "action": "approve_rerun",
+  "approval_id": "a-unique-random-id",
+  "approved_at": "2026-12-11T12:00:00Z"
+}
+```
+
+Before clearing the cached ambiguous Result or starting Python, the worker replaces this marker with `action: approval_consumed` using the current Git blob SHA. A stale, already-consumed, malformed, or conflicting approval cannot authorize execution. The worker then persists a Task-scoped local pending-approval journal before clearing the ambiguous Result. If the app stops after that local journal is durable but before the execution-start journal, the already-authorized attempt can resume. Once the execution-start journal is durable, the pending approval is cleared. If execution then stops before its Result is cached, the normal crash journal creates a new `needs_approval` state and requires a fresh approval. A narrow failure between remote approval consumption and local journal persistence may also require fresh approval. This conservative design prefers a lost attempt over an unapproved replay. The approval is a GitHub-authorized write action on the selected queue repository branch, not cryptographic proof of a named human identity.
+
+The approval does not roll back prior side effects or guarantee that rerunning is safe. Review changed workspace files and external systems first. The same Task is still subject to the normal execution security policy, permission grants, deadlines, and retry rules.
+
+The wire format is defined in `protocol/peelink/v1/control.schema.json`, including the cancellation, pending-approval, and consumed-approval variants.
+
+
+## Execution security policy
+
+The currently supported queue operation is deliberately limited to `run_python` in the default PEE workspace. Immediately before execution, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, requires the explicit `allow_python_execution` grant, rejects unknown permission flags, and accepts only `type` plus `source` on each execution step. The JSON Schema mirrors the closed permission and step shapes.
+
+These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
+
+
+### Task output and execution resource limits
+
+Bridge task stdout and stderr are captured in bounded buffers of at most 64 KiB per stream. The Result marks output truncation explicitly rather than allowing unbounded in-memory log growth. Output artifact paths are validated against the workspace-relative path policy before execution is accepted, and permission values must be actual JSON booleans.
+
+Each remote Python step is capped at 120 seconds. The embedded Python runtime also checks a deadline at Python bytecode line events and reports a structured `TimeoutError` when it is exceeded. The dedicated executor process gives the caller a bounded response window and is terminated if a step does not return within its hard timeout plus a short termination grace. This can stop Python loops that disable tracing and many blocked native/system calls by terminating the whole executor process. GitHub cancellation is checked between steps and after each step; the separate-process boundary is not an OS permission sandbox.
+
+
+## Separate-process Python executor
+
+Remote PEE Link Python steps are dispatched to `PeeExecutorService`, declared in the Android manifest with `android:process=":pee_executor"`. Chaquopy starts in that secondary app process, and the worker communicates with it through Android Messenger IPC. The worker keeps one service binding open for the entire multi-step Task, preserving the runtime's Python namespace between steps; the binding is released when the Task finishes or the executor is terminated. The service uses the same app-private `pee-workspace` directory and the same application UID; this is a process boundary for execution lifecycle and crash containment, **not** an Android isolated-process sandbox or a permission boundary.
+
+Each step has a 120-second cooperative Python deadline. The caller allows a short five-second grace period, then terminates the executor process if it has not replied. This can stop code stuck in a Python loop even if it disabled tracing, and can terminate a native/blocking call by killing the executor process. The executor process is restarted on a later bind. A separate watchdog samples the executor's proportional set size (PSS) every 500 ms and reports/terminates it if it exceeds 512 MiB. PSS is an approximate process-memory measure, not an OS-enforced quota; Android may still reclaim the process earlier under system memory pressure. A forced process termination can lose in-memory interpreter state and any output not yet returned; the existing execution journal therefore continues to mark an interrupted execution as `needs_approval` rather than replaying it automatically. App-private files written before termination remain on disk and must be inspected.
+
+This does not impose a hard memory quota or prevent access to files/network permissions available to the app UID. The service is not declared with `android:isolatedProcess="true"`, because that would remove its direct access to the app's private workspace and permissions. Physical-device validation is still required.
+
+
+## Total Task execution budget
+
+The remote queue worker enforces a seven-minute monotonic-clock budget across the complete Task execution phase, including the initial workspace snapshot and all Python steps. Executor startup/binding and each active Python step are wrapped in the remaining Task budget; each Python step is also capped at 120 seconds. If the overall deadline expires during startup, coroutine cancellation releases the pending service binding. If it expires mid-step, cancellation reaches the executor client, which terminates the dedicated executor process instead of waiting for that step's individual timeout. The total budget is intentionally below WorkManager's ten-minute worker execution limit, leaving time for result finalization and publication. The worker checks cancellation and the deadline again after the final workspace snapshot, so finalization cannot silently turn an over-budget Task into a success. If the total budget is exhausted between steps, during a step, or during workspace finalization, the worker returns a failed Result with exit code 124 and a `task_timeout` error; it does not silently continue with later steps.
