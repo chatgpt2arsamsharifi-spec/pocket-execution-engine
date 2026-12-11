@@ -27,6 +27,7 @@ object PeeLinkQueueScheduler {
     const val UNIQUE_PERIODIC_NAME = "pee-link-periodic-poll"
     const val UNIQUE_IMMEDIATE_NAME = "pee-link-immediate-poll"
     const val UNIQUE_RETRY_NAME = "pee-link-delayed-retry"
+    const val EXECUTION_WORK_TAG = "pee-link-execution"
 
     fun configure(
         context: Context,
@@ -54,6 +55,7 @@ object PeeLinkQueueScheduler {
         val manager = WorkManager.getInstance(context)
         if (enabled && allowRemotePython) {
             val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
+                .addTag(EXECUTION_WORK_TAG)
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -71,16 +73,24 @@ object PeeLinkQueueScheduler {
         }
     }
 
-    fun disable(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean("enabled", false).commit()
-        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_PERIODIC_NAME)
-        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
-        WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_RETRY_NAME)
+    fun disable(context: Context) = emergencyStop(context)
+
+    /** Stops queue polling and cancels every tagged PEE Link worker, including an active run. */
+    fun emergencyStop(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        check(prefs.edit().putBoolean("enabled", false).commit()) {
+            "Could not persist the emergency-stop state"
+        }
+        val manager = WorkManager.getInstance(context)
+        manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
+        manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
+        manager.cancelUniqueWork(UNIQUE_RETRY_NAME)
+        manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
     }
 
     fun scheduleRetry(context: Context, delaySeconds: Long) {
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
+            .addTag(EXECUTION_WORK_TAG)
             .setInitialDelay(delaySeconds.coerceAtLeast(1), TimeUnit.SECONDS)
             .setConstraints(
                 Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -93,6 +103,7 @@ object PeeLinkQueueScheduler {
 
     fun checkNow(context: Context) {
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
+            .addTag(EXECUTION_WORK_TAG)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -152,7 +163,7 @@ class PeeLinkQueueWorker(
                 queue.readResult(dependencyId)?.status == PeeLinkStatus.COMPLETED
             }
             for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
-                if (isStopped) break
+                if (isStopped || !prefs.getBoolean("enabled", false)) break
                 activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
 
                 when (queue.claimTask(task, deviceId)) {
@@ -269,7 +280,10 @@ class PeeLinkQueueWorker(
                             retryable = true
                         )
                     )
-                    executeTask(task) { queue.isCancellationRequested(task.taskId) }.also {
+                    executeTask(task) {
+                        isStopped || !prefs.getBoolean("enabled", false) ||
+                            queue.isCancellationRequested(task.taskId)
+                    }.also {
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                         ledger.clearExecutionStarted(task.idempotencyKey)
