@@ -136,7 +136,7 @@ The Android app now includes a WorkManager-backed queue consumer:
 
 **Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
 
-The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, pagination beyond GitHub's contents response, or physical-device validation. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, or physical-device validation. Inbox discovery uses non-recursive Git Trees API traversal instead of the Contents API's 1,000-entry directory listing. If GitHub marks an individual directory tree as truncated, polling fails explicitly rather than silently skipping Tasks; very large inbox sharding remains future work. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
 
 ### Workspace change reports and bounded artifact uploads
 
