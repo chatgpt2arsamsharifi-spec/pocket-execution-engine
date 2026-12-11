@@ -224,6 +224,54 @@ object PeeLinkQueueScheduler {
         }
     }
 
+    /**
+     * Repairs a crash after wake metadata was persisted but before WorkManager
+     * stored the unique request. Query failures preserve the marker because
+     * they do not prove that the request is absent.
+     */
+    fun reconcileScheduledWake(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wakeAt = prefs.getString("queue_wake_at", null)
+        val wakeName = prefs.getString("queue_wake_name", null)
+        if (wakeAt == null && wakeName == null) return
+        if (wakeName.isNullOrBlank()) {
+            synchronized(this) {
+                if (prefs.getString("queue_wake_at", null) == wakeAt &&
+                    prefs.getString("queue_wake_name", null) == wakeName
+                ) {
+                    check(prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()) {
+                        "Could not repair malformed PEE Link wake-up state"
+                    }
+                }
+            }
+            return
+        }
+        val workInfos = try {
+            WorkManager.getInstance(context)
+                .getWorkInfosForUniqueWork(wakeName)
+                .get(5, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            return
+        }
+        if (PeeLinkScheduledWakeRecovery.shouldClear(
+                wakeAt = wakeAt,
+                storedWorkName = wakeName,
+                queriedWorkName = wakeName,
+                hasActiveWork = workInfos.any { !it.state.isFinished }
+            )
+        ) {
+            synchronized(this) {
+                if (prefs.getString("queue_wake_at", null) == wakeAt &&
+                    prefs.getString("queue_wake_name", null) == wakeName
+                ) {
+                    check(prefs.edit().remove("queue_wake_at").remove("queue_wake_name").commit()) {
+                        "Could not clear stale PEE Link wake-up state"
+                    }
+                }
+            }
+        }
+    }
+
     fun checkNow(context: Context) {
         val request = OneTimeWorkRequestBuilder<PeeLinkQueueWorker>()
             .addTag(EXECUTION_WORK_TAG)
@@ -251,6 +299,7 @@ class PeeLinkQueueWorker(
         PeeLinkQueueScheduler.consumeScheduledWake(applicationContext, inputData)
         PeeLinkQueueScheduler.consumeContinuation(applicationContext, inputData)
         PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
+        PeeLinkQueueScheduler.reconcileScheduledWake(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("allow_remote_python", false)) {
             return@withContext ListenableWorker.Result.success()
