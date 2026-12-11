@@ -90,6 +90,46 @@ class GitHubTransportRetryPolicyTest {
     }
 
     @Test
+    fun convertsLongRateLimitHintsIntoScheduledWakeTimes() {
+        val primary = GitHubTransportRetryPolicy.rateLimitRetryAt(
+            statusCode = 403,
+            headers = mapOf("X-RateLimit-Remaining" to "0", "X-RateLimit-Reset" to "4600"),
+            responseBody = "",
+            now = java.time.Instant.ofEpochSecond(1000)
+        )
+        val secondary = GitHubTransportRetryPolicy.rateLimitRetryAt(
+            statusCode = 429,
+            headers = mapOf("Retry-After" to "120"),
+            responseBody = "",
+            now = java.time.Instant.ofEpochSecond(1000)
+        )
+        val ordinaryForbidden = GitHubTransportRetryPolicy.rateLimitRetryAt(
+            statusCode = 403,
+            headers = emptyMap(),
+            responseBody = "Permission denied",
+            now = java.time.Instant.ofEpochSecond(1000)
+        )
+
+        assertEquals(java.time.Instant.ofEpochSecond(4600), primary)
+        assertEquals(java.time.Instant.ofEpochSecond(1120), secondary)
+        assertNull(ordinaryForbidden)
+    }
+
+    @Test
+    fun ignoresInvalidOrUnreasonablyLongRateLimitHints() {
+        assertNull(
+            GitHubTransportRetryPolicy.rateLimitRetryAt(
+                429, mapOf("Retry-After" to "not-a-number"), "", java.time.Instant.EPOCH
+            )
+        )
+        assertNull(
+            GitHubTransportRetryPolicy.rateLimitRetryAt(
+                429, mapOf("Retry-After" to "999999"), "", java.time.Instant.EPOCH
+            )
+        )
+    }
+
+    @Test
     fun doesNotRetryPermanentErrorsOrExceedAttemptLimit() {
         assertFalse(
             GitHubTransportRetryPolicy.decide("GET", 404, emptyMap(), "", 1).shouldRetry
