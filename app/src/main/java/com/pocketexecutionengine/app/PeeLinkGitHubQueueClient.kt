@@ -44,6 +44,7 @@ interface PeeLinkTaskLedger {
     fun clearCachedResult(idempotencyKey: String) {}
     fun executionAttempts(idempotencyKey: String): Int = 0
     fun recordExecutionAttempt(idempotencyKey: String) {}
+    fun rollbackExecutionAttempt(idempotencyKey: String) {}
     fun retryAt(idempotencyKey: String): Instant? = null
     fun setRetryAt(idempotencyKey: String, instant: Instant) {}
     fun clearRetryAt(idempotencyKey: String) {}
@@ -682,6 +683,15 @@ class SharedPreferencesPeeLinkTaskLedger(
         val next = executionAttempts(idempotencyKey) + 1
         check(preferences.edit().putInt("attempts_" + idempotencyKey, next).commit()) {
             "Could not persist PEE Link execution attempt"
+        }
+    }
+
+    @Synchronized
+    override fun rollbackExecutionAttempt(idempotencyKey: String) {
+        val current = executionAttempts(idempotencyKey)
+        if (current <= 0) return
+        check(preferences.edit().putInt("attempts_" + idempotencyKey, current - 1).commit()) {
+            "Could not roll back PEE Link execution attempt"
         }
     }
 
