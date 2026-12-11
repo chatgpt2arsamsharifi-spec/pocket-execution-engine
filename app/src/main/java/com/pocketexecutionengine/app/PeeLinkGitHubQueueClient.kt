@@ -26,6 +26,9 @@ interface PeeLinkTaskLedger {
     fun retryAt(idempotencyKey: String): Instant? = null
     fun setRetryAt(idempotencyKey: String, instant: Instant) {}
     fun clearRetryAt(idempotencyKey: String) {}
+    fun isExecutionInProgress(idempotencyKey: String): Boolean = false
+    fun markExecutionStarted(idempotencyKey: String) {}
+    fun clearExecutionStarted(idempotencyKey: String) {}
 }
 
 /**
@@ -322,6 +325,24 @@ class SharedPreferencesPeeLinkTaskLedger(
     override fun clearRetryAt(idempotencyKey: String) {
         check(preferences.edit().remove("retry_at_" + idempotencyKey).commit()) {
             "Could not clear PEE Link retry timestamp"
+        }
+    }
+
+    @Synchronized
+    override fun isExecutionInProgress(idempotencyKey: String): Boolean =
+        preferences.getBoolean("execution_started_" + idempotencyKey, false)
+
+    @Synchronized
+    override fun markExecutionStarted(idempotencyKey: String) {
+        check(preferences.edit().putBoolean("execution_started_" + idempotencyKey, true).commit()) {
+            "Could not persist PEE Link execution journal"
+        }
+    }
+
+    @Synchronized
+    override fun clearExecutionStarted(idempotencyKey: String) {
+        check(preferences.edit().remove("execution_started_" + idempotencyKey).commit()) {
+            "Could not clear PEE Link execution journal"
         }
     }
 
