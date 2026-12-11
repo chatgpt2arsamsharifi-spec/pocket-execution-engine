@@ -1,8 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from pee_runtime import configure_workspace, delete_file, list_files, read_file, run_code, write_file
+from pee_runtime import configure_workspace, delete_file, list_files, read_file, run_code, run_task, write_file
 
 
 class WorkspaceRuntimeTests(unittest.TestCase):
@@ -33,6 +34,19 @@ class WorkspaceRuntimeTests(unittest.TestCase):
     def test_persistent_execution_namespace(self):
         self.assertEqual(run_code("answer = 41"), "(no output)")
         self.assertIn("42", run_code("print(answer + 1)"))
+
+
+    def test_structured_task_success(self):
+        result = json.loads(run_task("print(6 * 7)"))
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["stdout"].strip(), "42")
+        self.assertIsNone(result["error"])
+
+    def test_structured_task_failure(self):
+        result = json.loads(run_task("raise ValueError('bad input')"))
+        self.assertEqual(result["exit_code"], 1)
+        self.assertEqual(result["error"]["type"], "ValueError")
+        self.assertIn("bad input", result["stderr"])
 
     def test_relative_file_io_uses_workspace(self):
         run_code("open('created.txt', 'w').write('local')")
