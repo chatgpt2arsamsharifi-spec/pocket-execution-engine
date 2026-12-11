@@ -106,7 +106,7 @@ jobs:
           disk-size: 3G
           ram-size: 2048M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -wipe-data
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -wipe-data -partition-size 3072
           script: gradle --no-daemon :app:connectedDebugAndroidTest
 
       - name: Upload build and test reports
