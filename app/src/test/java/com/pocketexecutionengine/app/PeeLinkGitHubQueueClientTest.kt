@@ -15,6 +15,12 @@ class PeeLinkGitHubQueueClientTest {
         override fun recordCompleted(idempotencyKey: String) { states[idempotencyKey] = "completed" }
         override fun cachedResult(idempotencyKey: String) = results[idempotencyKey]
         override fun cacheResult(idempotencyKey: String, result: PeeLinkResult) { results[idempotencyKey] = result }
+        val attempts = mutableMapOf<String, Int>()
+        override fun clearCachedResult(idempotencyKey: String) { results.remove(idempotencyKey) }
+        override fun executionAttempts(idempotencyKey: String) = attempts[idempotencyKey] ?: 0
+        override fun recordExecutionAttempt(idempotencyKey: String) {
+            attempts[idempotencyKey] = executionAttempts(idempotencyKey) + 1
+        }
     }
 
     private class FakeTransport(
