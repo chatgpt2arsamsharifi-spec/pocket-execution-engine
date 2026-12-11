@@ -72,6 +72,10 @@ The Kotlin parser rejects unsupported protocol versions, malformed identifiers a
 This commit establishes the wire contract only. It does not yet poll GitHub inboxes, claim tasks, execute Task steps, or publish Results. Those are subsequent Bridge phases. The protocol is designed to represent Python and Kotlin/Android work without treating either language as a special transport.
 
 
+## Task-wide execution deadline
+
+Each accepted Python Task receives one monotonic seven-minute budget covering the pre-execution workspace snapshot, executor binding, every Python step, and the post-execution snapshot. Before each step, PEE derives a whole-second per-step timeout from the remaining Task budget and passes the exact remaining millisecond deadline into the executor client. The client applies the tighter of the per-step safety timeout and the Task-wide deadline. If the outer deadline expires, coroutine cancellation reaches the pending Messenger request and terminates the dedicated executor process. This avoids granting a final step a fresh full timeout or a five-second grace beyond the Task budget. Android scheduling and process termination are best-effort OS operations; this is not a real-time guarantee.
+
 ## PEE Link GitHub queue worker (first executable slice)
 
 The Android app now includes a WorkManager-backed queue consumer:
