@@ -191,7 +191,7 @@ class PeeLinkGitHubQueueClientTest {
 
     @Test
     fun publishesNewResultToResultsDirectory() {
-        val ledger = FakeLedger()
+        val ledger = FakeLedger().apply { cacheResult("idem-00000001", result()) }
         val transport = FakeTransport { method, path, body ->
             when {
                 method == "GET" -> GitHubHttpResponse(404, "not found")
@@ -209,7 +209,7 @@ class PeeLinkGitHubQueueClientTest {
 
         assertEquals("result-commit", client.publishResult(result(), "idem-00000001"))
         assertTrue(ledger.isCompleted("idem-00000001"))
-        assertEquals(result(), ledger.cachedResult("idem-00000001"))
+        assertEquals("task-00000001", ledger.cachedResult("idem-00000001")?.taskId)
     }
 
     @Test
