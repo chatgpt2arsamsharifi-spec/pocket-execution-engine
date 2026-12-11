@@ -76,6 +76,10 @@ This commit establishes the wire contract only. It does not yet poll GitHub inbo
 
 Each accepted Python Task receives one monotonic seven-minute budget covering the pre-execution workspace snapshot, executor binding, every Python step, and the post-execution snapshot. Before each step, PEE derives a whole-second per-step timeout from the remaining Task budget and passes the exact remaining millisecond deadline into the executor client. The client applies the tighter of the per-step safety timeout and the Task-wide deadline. If the outer deadline expires, coroutine cancellation reaches the pending Messenger request and terminates the dedicated executor process. This avoids granting a final step a fresh full timeout or a five-second grace beyond the Task budget. Android scheduling and process termination are best-effort OS operations; this is not a real-time guarantee.
 
+## Local emergency stop
+
+The PEE Link panel exposes an explicit **Emergency stop** action. It first persists the queue's disabled state, then cancels the periodic poll, immediate check, delayed retry, and every WorkManager request tagged as PEE Link execution. All queue requests carry the same tag so future worker entry points are included without relying only on their unique-work names. The worker also rechecks the persisted enabled flag between Tasks and includes it in the cooperative cancellation check between Python steps. Cancellation of an active coroutine reaches the executor client, which terminates the dedicated executor process where the platform permits. This is a local stop control, not a rollback mechanism: external side effects that already occurred cannot be undone, and Android process termination remains subject to OS scheduling.
+
 ## PEE Link GitHub queue worker (first executable slice)
 
 The Android app now includes a WorkManager-backed queue consumer:
