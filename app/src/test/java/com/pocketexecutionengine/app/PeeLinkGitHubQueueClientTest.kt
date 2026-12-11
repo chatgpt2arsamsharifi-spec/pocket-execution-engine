@@ -29,6 +29,10 @@ class PeeLinkGitHubQueueClientTest {
         override fun isExecutionInProgress(idempotencyKey: String) = idempotencyKey in inProgress
         override fun markExecutionStarted(idempotencyKey: String) { inProgress.add(idempotencyKey) }
         override fun clearExecutionStarted(idempotencyKey: String) { inProgress.remove(idempotencyKey) }
+        val approvedReruns = mutableSetOf<String>()
+        override fun hasPendingApprovedRerun(idempotencyKey: String) = idempotencyKey in approvedReruns
+        override fun markPendingApprovedRerun(idempotencyKey: String) { approvedReruns.add(idempotencyKey) }
+        override fun clearPendingApprovedRerun(idempotencyKey: String) { approvedReruns.remove(idempotencyKey) }
     }
 
     private class FakeTransport(
@@ -563,6 +567,24 @@ class PeeLinkGitHubQueueClientTest {
             }
             assertEquals(1, transport.calls.size)
         }
+    }
+
+    @Test
+    fun localRerunApprovalJournalSurvivesUntilExecutionStartIsDurable() {
+        val ledger = FakeLedger()
+        val key = "idem-00000001"
+
+        ledger.markPendingApprovedRerun(key)
+        assertTrue(ledger.hasPendingApprovedRerun(key))
+        // A crash before executionStarted is persisted leaves the approval
+        // available for the worker to resume the already-authorized attempt.
+        assertFalse(ledger.isExecutionInProgress(key))
+        assertTrue(ledger.hasPendingApprovedRerun(key))
+
+        ledger.markExecutionStarted(key)
+        ledger.clearPendingApprovedRerun(key)
+        assertTrue(ledger.isExecutionInProgress(key))
+        assertFalse(ledger.hasPendingApprovedRerun(key))
     }
 
     @Test
