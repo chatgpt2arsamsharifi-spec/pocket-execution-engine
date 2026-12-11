@@ -50,6 +50,18 @@ class PeeLinkArtifactUploadProgressTest {
     }
 
     @Test
+    fun uploadedByteCountIncludesArtifactsFromEarlierAttempts() {
+        val progress = PeeLinkArtifactUploadProgress(initialResult()) { }
+        progress.recordArtifact(
+            JSONObject().put("path", "out/already-uploaded.bin")
+                .put("sha256", "aaa")
+                .put("size_bytes", 400_000)
+        )
+
+        assertEquals(400_000, progress.uploadedBytes())
+    }
+
+    @Test
     fun recordsPolicyErrorsWithoutDiscardingUploadedArtifacts() {
         val persisted = mutableListOf<PeeLinkResult>()
         val progress = PeeLinkArtifactUploadProgress(initialResult()) { persisted += it }
