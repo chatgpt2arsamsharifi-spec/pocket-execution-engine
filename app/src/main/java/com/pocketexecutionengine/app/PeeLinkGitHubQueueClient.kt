@@ -203,7 +203,8 @@ class PeeLinkGitHubQueueClient(
         val existing = readFile(claimPath)
             ?: throw GitHubApiException(422, "Claim already exists but could not be read")
         val existingEnvelope = JSONObject(decodeContent(existing))
-        if (existingEnvelope.optString("claimed_by") == deviceId) {
+        val inspection = parseClaimInspection(task.taskId, existingEnvelope, task.idempotencyKey)
+        if (inspection.claimedBy == deviceId) {
             ledger.recordClaimed(task.idempotencyKey)
             return PeeLinkClaimOutcome.ALREADY_CLAIMED_BY_THIS_DEVICE
         }
@@ -219,7 +220,14 @@ class PeeLinkGitHubQueueClient(
     fun inspectClaim(taskId: String): PeeLinkClaimInspection? {
         validateTaskId(taskId)
         val file = readFile("bridge/v1/claimed/$taskId.json") ?: return null
-        val envelope = JSONObject(decodeContent(file))
+        return parseClaimInspection(taskId, JSONObject(decodeContent(file)), null)
+    }
+
+    private fun parseClaimInspection(
+        taskId: String,
+        envelope: JSONObject,
+        expectedIdempotencyKey: String?
+    ): PeeLinkClaimInspection {
         require(envelope.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
             "Unsupported PEE Link claim protocol version"
         }
@@ -229,6 +237,9 @@ class PeeLinkGitHubQueueClient(
         val idempotencyKey = envelope.optString("idempotency_key")
         require(idempotencyKey.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
             "Claim idempotency key is missing or malformed"
+        }
+        require(expectedIdempotencyKey == null || idempotencyKey == expectedIdempotencyKey) {
+            "Claim idempotency key does not match the inbox Task"
         }
         val owner = envelope.optString("claimed_by")
         require(owner.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
