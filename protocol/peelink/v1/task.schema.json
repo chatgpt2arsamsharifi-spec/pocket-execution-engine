@@ -92,7 +92,21 @@
       }
     },
     "retry_policy": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "retry_on_exit_codes": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "default": [],
+          "description": "Only these Python process exit codes are eligible for Task-level retry."
+        }
+      }
     },
     "priority": {
       "type": "integer",
