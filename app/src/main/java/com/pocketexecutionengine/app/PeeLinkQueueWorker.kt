@@ -352,8 +352,19 @@ class PeeLinkQueueWorker(
             null
         }
 
-        val executorSession = PeeExecutorClient.openSession(applicationContext)
-        try {
+        val bindBudgetMillis = executionBudget.remainingMillis()
+        val executorSession = if (bindBudgetMillis > 0L) {
+            kotlinx.coroutines.withTimeoutOrNull(bindBudgetMillis) {
+                PeeExecutorClient.openSession(applicationContext)
+            }
+        } else null
+        if (executorSession == null) {
+            exitCode = TASK_TIMEOUT_EXIT_CODE
+            errors.put(
+                JSONObject().put("type", "task_timeout")
+                    .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget while starting the Python executor")
+            )
+        } else try {
             for (index in 0 until task.executionSteps.length()) {
                 if (executionBudget.isExpired()) {
                     exitCode = TASK_TIMEOUT_EXIT_CODE
