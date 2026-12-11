@@ -2,7 +2,7 @@ package com.pocketexecutionengine.app
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PeeLinkExecutionStartTest {
@@ -31,21 +31,23 @@ class PeeLinkExecutionStartTest {
     @Test
     fun failedRunningPublicationDoesNotCreateAnExecutionAttempt() = runBlocking {
         val events = mutableListOf<String>()
+        var failure: Throwable? = null
 
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                PeeLinkExecutionStart.begin(
-                    publishRunning = {
-                        events += "publish_running"
-                        throw IllegalStateException("GitHub unavailable")
-                    },
-                    recordAttempt = { events += "record_attempt" },
-                    markExecutionStarted = { events += "mark_execution_started" },
-                    clearPendingApproval = { events += "clear_pending_approval" }
-                )
-            }
+        try {
+            PeeLinkExecutionStart.begin(
+                publishRunning = {
+                    events += "publish_running"
+                    throw IllegalStateException("GitHub unavailable")
+                },
+                recordAttempt = { events += "record_attempt" },
+                markExecutionStarted = { events += "mark_execution_started" },
+                clearPendingApproval = { events += "clear_pending_approval" }
+            )
+        } catch (error: Throwable) {
+            failure = error
         }
 
+        assertTrue(failure is IllegalStateException)
         assertEquals(listOf("publish_running"), events)
     }
 }
