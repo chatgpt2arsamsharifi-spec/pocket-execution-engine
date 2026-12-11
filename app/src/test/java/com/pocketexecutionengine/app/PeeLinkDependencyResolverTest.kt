@@ -171,6 +171,17 @@ class PeeLinkDependencyResolverTest {
     }
 
     @Test
+    fun sharedPrerequisiteAndCrossEdgesDoNotCreateFalseCycles() {
+        val tasks = listOf(
+            graphTask("task-shared-a-0001", "task-shared-root-0001", "task-shared-c-0001"),
+            graphTask("task-shared-b-0001", "task-shared-root-0001"),
+            graphTask("task-shared-c-0001", "task-shared-root-0001"),
+            graphTask("task-shared-root-0001")
+        )
+        assertEquals(emptySet<String>(), PeeLinkDependencyResolver.findCyclicTaskIds(tasks))
+    }
+
+    @Test
     fun longDependencyChainDoesNotUseRecursiveCallStack() {
         val count = 3_000
         val tasks = (0 until count).map { index ->
