@@ -82,6 +82,20 @@ class PeeLinkInputManifestTest {
         }
     }
 
+    @Test fun rejectsInputPathsDeeperThanWorkspaceSnapshotLimit() {
+        val path = (0..WorkspaceSnapshot.MAX_DIRECTORY_DEPTH)
+            .joinToString("/") { "d" } + "/input.txt"
+        val bytes = byteArrayOf(1)
+        try {
+            PeeLinkInputManifest.parse(
+                JSONObject().put("files", JSONArray().put(entry(path, bytes)))
+            )
+            fail("Expected excessive input path depth rejection")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("directory depth"))
+        }
+    }
+
     @Test fun rejectsUnknownFieldsInvalidHashesAndOversizedManifest() {
         val bytes = byteArrayOf(1)
         val unknown = JSONObject().put("files", JSONArray().put(
