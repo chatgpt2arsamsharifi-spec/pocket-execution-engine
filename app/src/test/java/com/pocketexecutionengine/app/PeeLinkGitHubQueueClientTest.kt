@@ -468,6 +468,104 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
+    fun createsOneTimeRerunApprovalForTask() {
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> GitHubHttpResponse(404, "not found")
+                "PUT" -> {
+                    assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json"))
+                    val payload = JSONObject(body!!)
+                    assertEquals("main", payload.getString("branch"))
+                    val marker = JSONObject(String(
+                        Base64Wire.decode(payload.getString("content")), Charsets.UTF_8
+                    ))
+                    assertEquals("1.0", marker.getString("protocol_version"))
+                    assertEquals("task-00000001", marker.getString("task_id"))
+                    assertEquals("approve_rerun", marker.getString("action"))
+                    assertTrue(marker.getString("approval_id").isNotBlank())
+                    Instant.parse(marker.getString("approved_at"))
+                    GitHubHttpResponse(201, "{}")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertTrue(client.createRerunApproval("task-00000001").isNotBlank())
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun consumesRerunApprovalExactlyOnceUsingCurrentBlobSha() {
+        val pending = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("action", "approve_rerun")
+            .put("approval_id", "approval-0000001")
+            .put("approved_at", now.toString())
+        var consumed = false
+        val transport = FakeTransport { method, path, body ->
+            when (method) {
+                "GET" -> {
+                    assertTrue(path.endsWith("/bridge/v1/control/task-00000001.json?ref=main"))
+                    contentResponse(
+                        if (consumed) JSONObject(pending.toString())
+                            .put("action", "approval_consumed")
+                            .put("consumed_at", now.plusSeconds(1).toString()).toString()
+                        else pending.toString(),
+                        "approval-blob-sha"
+                    )
+                }
+                "PUT" -> {
+                    val payload = JSONObject(body!!)
+                    assertEquals("approval-blob-sha", payload.getString("sha"))
+                    val marker = JSONObject(String(
+                        Base64Wire.decode(payload.getString("content")), Charsets.UTF_8
+                    ))
+                    assertEquals("approval_consumed", marker.getString("action"))
+                    assertEquals("approval-0000001", marker.getString("approval_id"))
+                    consumed = true
+                    GitHubHttpResponse(200, "{}")
+                }
+                else -> GitHubHttpResponse(500, "unexpected")
+            }
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+
+        assertTrue(client.consumeRerunApproval("task-00000001"))
+        assertFalse(client.consumeRerunApproval("task-00000001"))
+        assertEquals(3, transport.calls.size)
+    }
+
+    @Test
+    fun cannotReplacePendingApprovalOrCancellationMarker() {
+        listOf("approve_rerun", "cancel").forEach { action ->
+            val marker = JSONObject()
+                .put("protocol_version", "1.0")
+                .put("task_id", "task-00000001")
+                .put("action", action)
+            val transport = FakeTransport { method, _, _ ->
+                if (method == "GET") contentResponse(marker.toString())
+                else GitHubHttpResponse(500, "must not overwrite active control")
+            }
+            val client = PeeLinkGitHubQueueClient(
+                "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+            )
+            try {
+                client.createRerunApproval("task-00000001")
+                fail("An active control marker must not be overwritten")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message!!.contains("control request"))
+            }
+            assertEquals(1, transport.calls.size)
+        }
+    }
+
+    @Test
     fun base64WireRoundTripsUtf8AndPaddingCases() {
         listOf("", "a", "ab", "abc", "PEE Link ✓", "line one\nline two").forEach { value ->
             assertEquals(value, String(Base64Wire.decode(Base64Wire.encode(value.toByteArray(Charsets.UTF_8))), Charsets.UTF_8))
