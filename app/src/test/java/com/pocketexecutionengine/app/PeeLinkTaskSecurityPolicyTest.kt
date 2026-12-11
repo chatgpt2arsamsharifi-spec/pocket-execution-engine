@@ -74,8 +74,9 @@ class PeeLinkTaskSecurityPolicyTest {
     }
 
     @Test fun rejectsMissingExecutionPermission() {
-        assertNotNull(PeeLinkTaskSecurityPolicy.rejectionReason(
-            task(permissions = JSONObject().put("allow_artifact_upload", true)), now
+        assertNotNull(rejection(
+            task(permissions = JSONObject().put("allow_artifact_upload", true)),
+            pythonEnabled = true
         ))
     }
 
@@ -120,8 +121,8 @@ class PeeLinkTaskSecurityPolicyTest {
     }
 
     @Test fun rejectsWorkspaceTaskWhenDeviceOptInIsOff() {
-        val reason = rejection(workspaceTask(), pythonEnabled = false)
-        assertTrue(reason!!.contains("disabled on this device"))
+        val reason = rejection(workspaceTask(), workspaceEnabled = false, pythonEnabled = true)
+        assertTrue(reason!!.contains("workspace operations are disabled"))
     }
 
     @Test fun acceptsReadOnlyWorkspaceTaskWithBothDeviceAndTaskGrant() {
