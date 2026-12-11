@@ -70,6 +70,8 @@ object PeeLinkQueueScheduler {
         } else {
             manager.cancelUniqueWork(UNIQUE_PERIODIC_NAME)
             manager.cancelUniqueWork(UNIQUE_IMMEDIATE_NAME)
+            manager.cancelUniqueWork(UNIQUE_RETRY_NAME)
+            manager.cancelAllWorkByTag(EXECUTION_WORK_TAG)
         }
     }
 
