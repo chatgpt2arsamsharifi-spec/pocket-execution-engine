@@ -187,13 +187,14 @@ class PeeLinkQueueWorker(
                         activity.record(task.taskId, "failed", "Retry stopped: " + decision.terminalReason)
                         continue
                     }
-                    val dueAt = decision.nextAttemptAt!!
+                    val dueAt = ledger.retryAt(task.idempotencyKey) ?: decision.nextAttemptAt!!
                     if (!PeeLinkRetryPolicy.isDue(dueAt, Instant.now())) {
                         val delay = java.time.Duration.between(Instant.now(), dueAt).seconds.coerceAtLeast(1)
                         PeeLinkQueueScheduler.scheduleRetry(applicationContext, delay)
                         activity.record(task.taskId, "retry_wait", "Retry scheduled in " + delay + "s")
                         continue
                     }
+                    ledger.clearRetryAt(task.idempotencyKey)
                     ledger.clearCachedResult(task.idempotencyKey)
                     cached = null
                 }
@@ -231,6 +232,7 @@ class PeeLinkQueueWorker(
                         now = Instant.now()
                     )
                     if (decision.shouldRetry) {
+                        ledger.setRetryAt(task.idempotencyKey, decision.nextAttemptAt!!)
                         queue.publishResult(executionResult)
                         PeeLinkQueueScheduler.scheduleRetry(applicationContext, decision.delaySeconds)
                         activity.record(task.taskId, "retry_wait", "Retry scheduled in " + decision.delaySeconds + "s")
