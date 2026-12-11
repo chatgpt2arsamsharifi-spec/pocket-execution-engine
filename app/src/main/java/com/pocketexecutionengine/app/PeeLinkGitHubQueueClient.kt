@@ -220,14 +220,26 @@ class PeeLinkGitHubQueueClient(
         validateTaskId(taskId)
         val file = readFile("bridge/v1/claimed/$taskId.json") ?: return null
         val envelope = JSONObject(decodeContent(file))
-        val embeddedTaskId = envelope.optString("task_id")
-        require(embeddedTaskId.isBlank() || embeddedTaskId == taskId) {
+        require(envelope.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link claim protocol version"
+        }
+        require(envelope.optString("task_id") == taskId) {
             "Claim Task ID does not match its repository path"
         }
+        val idempotencyKey = envelope.optString("idempotency_key")
+        require(idempotencyKey.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Claim idempotency key is missing or malformed"
+        }
         val owner = envelope.optString("claimed_by")
-        if (owner.isBlank()) return null
-        val claimedAt = envelope.optString("claimed_at").takeIf { it.isNotBlank() }
-            ?.let { raw -> runCatching { Instant.parse(raw) }.getOrNull() }
+        require(owner.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Claim owner ID is missing or malformed"
+        }
+        val claimedAtRaw = envelope.optString("claimed_at")
+        val claimedAt = runCatching { Instant.parse(claimedAtRaw) }.getOrNull()
+            ?: throw IllegalArgumentException("Claim timestamp is missing or malformed")
+        require(!claimedAt.isAfter(clock().plusSeconds(5 * 60L))) {
+            "Claim timestamp is too far in the future"
+        }
         return PeeLinkClaimInspection(taskId, owner, claimedAt)
     }
 
