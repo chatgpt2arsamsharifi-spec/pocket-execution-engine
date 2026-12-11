@@ -219,10 +219,15 @@ class PeeLinkQueueWorker(
                             retryable = true
                         )
                     )
-                    executeTask(task).also {
+                    executeTask(task) { queue.isCancellationRequested(task.taskId) }.also {
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                     }
+                }
+                if (executionResult.status == PeeLinkStatus.CANCELLED) {
+                    queue.publishResult(executionResult, task.idempotencyKey)
+                    activity.record(task.taskId, "cancelled", "Task stopped after owner cancellation request")
+                    continue
                 }
                 if (executionResult.status == PeeLinkStatus.FAILED && executionResult.retryable) {
                     val decision = PeeLinkRetryPolicy.decide(
@@ -288,12 +293,13 @@ class PeeLinkQueueWorker(
         }
     }
 
-    private fun executeTask(task: PeeLinkTask): PeeLinkResult {
+    private fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
         val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
         var exitCode = 0
+        var cancelled = false
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
@@ -310,6 +316,11 @@ class PeeLinkQueueWorker(
         }
 
         for (index in 0 until task.executionSteps.length()) {
+            if (cancellationRequested()) {
+                cancelled = true
+                errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
+                break
+            }
             val step = task.executionSteps.getJSONObject(index)
             require(step.optString("type") == "run_python") {
                 "Unsupported execution step type"
@@ -325,6 +336,11 @@ class PeeLinkQueueWorker(
             val stderr = response.optString("stderr")
             if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
             if (stderr.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stderr").put("text", stderr.take(MAX_LOG_CHARS)))
+            if (cancellationRequested()) {
+                cancelled = true
+                errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
+                break
+            }
             if (response.optInt("exit_code", 1) != 0) {
                 exitCode = response.optInt("exit_code", 1)
                 val error = response.optJSONObject("error") ?: JSONObject().put("message", "Python task failed")
@@ -351,7 +367,11 @@ class PeeLinkQueueWorker(
         }
         return PeeLinkResult(
             taskId = task.taskId,
-            status = if (exitCode == 0) PeeLinkStatus.COMPLETED else PeeLinkStatus.FAILED,
+            status = when {
+                cancelled -> PeeLinkStatus.CANCELLED
+                exitCode == 0 -> PeeLinkStatus.COMPLETED
+                else -> PeeLinkStatus.FAILED
+            },
             startedAt = started,
             completedAt = completed,
             executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
@@ -361,7 +381,7 @@ class PeeLinkQueueWorker(
             testResults = JSONArray(),
             changedFiles = changedFiles,
             artifactManifest = artifactManifest,
-            retryable = retryableFailure
+            retryable = retryableFailure && !cancelled
         )
     }
 
