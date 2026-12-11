@@ -30,9 +30,10 @@ class PeeLinkGitHubQueueClientTest {
         override fun markExecutionStarted(idempotencyKey: String) { inProgress.add(idempotencyKey) }
         override fun clearExecutionStarted(idempotencyKey: String) { inProgress.remove(idempotencyKey) }
         val approvedReruns = mutableSetOf<String>()
-        override fun hasPendingApprovedRerun(idempotencyKey: String) = idempotencyKey in approvedReruns
-        override fun markPendingApprovedRerun(idempotencyKey: String) { approvedReruns.add(idempotencyKey) }
-        override fun clearPendingApprovedRerun(idempotencyKey: String) { approvedReruns.remove(idempotencyKey) }
+        private fun approvalKey(idempotencyKey: String, taskId: String) = "$idempotencyKey|$taskId"
+        override fun hasPendingApprovedRerun(idempotencyKey: String, taskId: String) = approvalKey(idempotencyKey, taskId) in approvedReruns
+        override fun markPendingApprovedRerun(idempotencyKey: String, taskId: String) { approvedReruns.add(approvalKey(idempotencyKey, taskId)) }
+        override fun clearPendingApprovedRerun(idempotencyKey: String, taskId: String) { approvedReruns.remove(approvalKey(idempotencyKey, taskId)) }
     }
 
     private class FakeTransport(
@@ -574,17 +575,18 @@ class PeeLinkGitHubQueueClientTest {
         val ledger = FakeLedger()
         val key = "idem-00000001"
 
-        ledger.markPendingApprovedRerun(key)
-        assertTrue(ledger.hasPendingApprovedRerun(key))
+        ledger.markPendingApprovedRerun(key, "task-00000001")
+        assertTrue(ledger.hasPendingApprovedRerun(key, "task-00000001"))
+        assertFalse(ledger.hasPendingApprovedRerun(key, "task-00000002"))
         // A crash before executionStarted is persisted leaves the approval
         // available for the worker to resume the already-authorized attempt.
         assertFalse(ledger.isExecutionInProgress(key))
-        assertTrue(ledger.hasPendingApprovedRerun(key))
+        assertTrue(ledger.hasPendingApprovedRerun(key, "task-00000001"))
 
         ledger.markExecutionStarted(key)
-        ledger.clearPendingApprovedRerun(key)
+        ledger.clearPendingApprovedRerun(key, "task-00000001")
         assertTrue(ledger.isExecutionInProgress(key))
-        assertFalse(ledger.hasPendingApprovedRerun(key))
+        assertFalse(ledger.hasPendingApprovedRerun(key, "task-00000001"))
     }
 
     @Test
