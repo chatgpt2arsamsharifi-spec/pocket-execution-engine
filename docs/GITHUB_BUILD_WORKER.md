@@ -153,7 +153,7 @@ The current implementation is a first executable slice, not the full PEE Link sp
 
 ### Workspace change reports and bounded artifact uploads
 
-After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files and 25 MiB total and excludes common build/cache folders, credential-like filenames, and common private/credential directories. These filename filters are not a secret scanner.
+After a supported Python Task runs, PEE takes a bounded workspace snapshot before and after execution and compares SHA-256 hashes. The Result reports added, modified, and deleted workspace-relative paths in `changed_files`. The scan is limited to 2,000 files, 25 MiB total, 5,000 direct entries per directory, 10,000 entries across the tree, and 32 directory levels; oversized directories/trees fail explicitly before sorting their contents. It excludes common build/cache folders, credential-like filenames, and common private/credential directories. These filename filters are not a secret scanner.
 
 Artifact transfer is separately opt-in at two levels:
 - The device owner must enable **Allow task artifact uploads** in the PEE queue panel. It is off by default.
