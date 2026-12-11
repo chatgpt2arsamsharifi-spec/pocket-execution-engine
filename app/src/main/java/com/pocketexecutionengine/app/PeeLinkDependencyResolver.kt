@@ -23,35 +23,52 @@ object PeeLinkDependencyResolver {
      * Result will become terminally failed once a cycle member is reported.
      */
     fun findCycles(tasks: Collection<PeeLinkTask>): Set<String> {
+        data class Frame(val taskId: String, var nextDependencyIndex: Int = 0)
+
         val byId = tasks.associateBy { it.taskId }
         val state = mutableMapOf<String, Int>() // 0/unseen, 1/visiting, 2/complete
-        val stack = mutableListOf<String>()
+        val frames = mutableListOf<Frame>()
         val cycleMembers = linkedSetOf<String>()
 
-        fun visit(taskId: String) {
-            when (state[taskId] ?: 0) {
-                2 -> return
-                1 -> {
-                    val cycleStart = stack.indexOf(taskId)
-                    if (cycleStart >= 0) cycleMembers.addAll(stack.subList(cycleStart, stack.size))
-                    return
-                }
-            }
+        for (rootId in byId.keys.sorted()) {
+            if ((state[rootId] ?: 0) != 0) continue
+            state[rootId] = 1
+            frames += Frame(rootId)
 
-            state[taskId] = 1
-            stack += taskId
-            val task = byId[taskId]
-            if (task != null) {
-                for (index in 0 until task.dependsOn.length()) {
-                    val dependencyId = task.dependsOn.getString(index)
-                    if (dependencyId in byId) visit(dependencyId)
+            while (frames.isNotEmpty()) {
+                val frame = frames.last()
+                val dependencies = byId[frame.taskId]?.dependsOn
+                var descended = false
+
+                while (dependencies != null && frame.nextDependencyIndex < dependencies.length()) {
+                    val dependencyId = dependencies.getString(frame.nextDependencyIndex++)
+                    if (dependencyId !in byId) continue
+
+                    when (state[dependencyId] ?: 0) {
+                        0 -> {
+                            state[dependencyId] = 1
+                            frames += Frame(dependencyId)
+                            descended = true
+                            break
+                        }
+                        1 -> {
+                            val cycleStart = frames.indexOfFirst { it.taskId == dependencyId }
+                            if (cycleStart >= 0) {
+                                frames.subList(cycleStart, frames.size)
+                                    .forEach { cycleMembers += it.taskId }
+                            }
+                        }
+                    }
+                }
+
+                if (!descended &&
+                    (dependencies == null || frame.nextDependencyIndex >= dependencies.length())
+                ) {
+                    state[frame.taskId] = 2
+                    frames.removeAt(frames.lastIndex)
                 }
             }
-            stack.removeAt(stack.lastIndex)
-            state[taskId] = 2
         }
-
-        byId.keys.sorted().forEach(::visit)
         return cycleMembers
     }
 
