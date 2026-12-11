@@ -303,7 +303,38 @@ The currently supported queue operation is deliberately limited to `run_python` 
 These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
 
 
-### Task output and execution resource limits
+### Structured workspace Tasks
+
+PEE Link v1 also supports `operation_type: "workspace"` without starting Python.
+This is a separate, deliberately small operation vocabulary:
+
+- `list_files`: list safe direct children of the workspace or a workspace-relative directory.
+- `read_file`: return UTF-8 text and a SHA-256 digest for one file.
+- `write_file`: create or replace one workspace-relative UTF-8 file. Every write must include an explicit boolean `overwrite`; replacing an existing file requires `overwrite: true`.
+
+Example read-only Task steps:
+
+```json
+{
+  "operation_type": "workspace",
+  "permission_manifest": {
+    "allow_workspace_read": true,
+    "allow_workspace_write": false
+  },
+  "execution_steps": [
+    { "type": "list_files", "path": "app/src/main" },
+    { "type": "read_file", "path": "README.md" }
+  ]
+}
+```
+
+The device owner must separately enable **Allow remote workspace file operations** in the PEE Link panel. That switch is off by default. Each Task must also provide explicit boolean `allow_workspace_read` and `allow_workspace_write` grants; the worker checks the required grant again immediately before dispatch. Workspace operations do not inherit or require the remote-Python permission.
+
+All paths are relative to the app-private `pee-workspace` directory. Absolute paths, traversal, symbolic-link traversal, excluded build/cache directories, and credential-like filenames are rejected or omitted. File reads are limited to 128 KiB per file and 256 KiB per Task; writes are limited to 128 KiB per file and 1 MiB per Task; directory listings return at most 200 direct children; a Task has at most 10 operations. Writes use a staged temporary file and backup/rollback path. Deletion, shell commands, arbitrary filesystem access, and access outside the PEE workspace are not part of this operation vocabulary. The worker snapshots the workspace before and after the operation and reports changed paths in the Result.
+
+Workspace read permission can expose the selected file contents to the configured GitHub queue repository and anyone with access to that repository. Only enable the device switch for a repository and Task author you trust. This feature is not an OS sandbox; the separate Python operation remains more powerful and independently permission-gated.
+
+## Task output and execution resource limits
 
 Bridge task stdout and stderr are captured in bounded buffers of at most 64 KiB per stream. The Result marks output truncation explicitly rather than allowing unbounded in-memory log growth. Output artifact paths are validated against the workspace-relative path policy before execution is accepted, and permission values must be actual JSON booleans.
 
