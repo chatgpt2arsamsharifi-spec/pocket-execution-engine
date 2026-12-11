@@ -105,13 +105,23 @@ object PeeLinkInputMaterializer {
         val startedNanos = System.nanoTime()
         val budgetNanos = timeBudgetMillis * 1_000_000L
         fun checkBoundary() {
-            if (cancellationRequested()) throw PeeLinkInputCancelledException()
+            val cancelled = try {
+                cancellationRequested()
+            } catch (error: Exception) {
+                if (error is GitHubApiException || error is IOException) {
+                    throw PeeLinkInputTransportException(error)
+                }
+                throw error
+            }
+            if (cancelled) throw PeeLinkInputCancelledException()
             if (System.nanoTime() - startedNanos >= budgetNanos) {
                 throw IllegalStateException("Input materialization exceeded its time budget")
             }
         }
 
+        val requestedRoot = workspace.absoluteFile
         val root = workspace.canonicalFile
+        require(root == requestedRoot) { "PEE workspace root must not be a symbolic link" }
         if (!root.exists()) require(root.mkdirs()) { "Could not create PEE workspace" }
         require(root.isDirectory) { "PEE workspace is not a directory" }
         val validated = mutableListOf<Pair<PeeLinkInputFile, ByteArray>>()
