@@ -1,0 +1,75 @@
+package com.pocketexecutionengine.app
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class WorkspaceSnapshotTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun detectsAddedModifiedAndDeletedFilesByHash() {
+        val root = temporary.newFolder("workspace")
+        java.io.File(root, "same.txt").writeText("same")
+        java.io.File(root, "changed.txt").writeText("before")
+        java.io.File(root, "removed.txt").writeText("remove")
+        val before = WorkspaceSnapshot.capture(root)
+
+        java.io.File(root, "changed.txt").writeText("after")
+        java.io.File(root, "removed.txt").delete()
+        java.io.File(root, "added.txt").writeText("new")
+        val after = WorkspaceSnapshot.capture(root)
+
+        val changes = after.changesFrom(before)
+        val byPath = (0 until changes.length()).map { changes.getJSONObject(it) }
+            .associateBy { it.getString("path") }
+        assertEquals("modified", byPath["changed.txt"]?.getString("change"))
+        assertEquals("deleted", byPath["removed.txt"]?.getString("change"))
+        assertEquals("added", byPath["added.txt"]?.getString("change"))
+        assertFalse(byPath.containsKey("same.txt"))
+    }
+
+    @Test
+    fun excludesBuildFoldersAndCredentialLikeFiles() {
+        val root = temporary.newFolder("workspace")
+        java.io.File(root, "main.py").writeText("print(1)")
+        java.io.File(root, ".env").writeText("SECRET=value")
+        java.io.File(root, "token.pem").writeText("private")
+        val build = java.io.File(root, "build").apply { mkdirs() }
+        java.io.File(build, "generated.txt").writeText("ignored")
+
+        val snapshot = WorkspaceSnapshot.capture(root)
+        assertEquals(setOf("main.py"), snapshot.files.keys)
+    }
+
+    @Test
+    fun outputPathValidationRejectsTraversalAndSensitiveTargets() {
+        listOf("../secret.txt", "/absolute.txt", "folder\\secret.txt", ".env", "folder/id_rsa", "build/out.txt").forEach { path ->
+            try {
+                WorkspaceSnapshot.validateRelativePath(path)
+                fail("Expected path to be rejected: $path")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+        WorkspaceSnapshot.validateRelativePath("reports/result.json")
+    }
+
+    @Test
+    fun readsOnlyBoundedWorkspaceFiles() {
+        val root = temporary.newFolder("workspace")
+        java.io.File(root, "report.txt").writeBytes(byteArrayOf(0, 1, 2, 255))
+        assertArrayEquals(
+            byteArrayOf(0, 1, 2, 255),
+            WorkspaceSnapshot.readForUpload(root, "report.txt", 8)
+        )
+        try {
+            WorkspaceSnapshot.readForUpload(root, "report.txt", 3)
+            fail("Expected size limit to reject file")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+}
