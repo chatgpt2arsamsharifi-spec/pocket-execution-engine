@@ -182,7 +182,7 @@ class PeeLinkGitHubQueueClientTest {
 
         assertEquals(1, tasks.size)
         assertEquals(expected.taskId, tasks.single().taskId)
-        assertTrue(transport.calls.first().second.contains("bridge/v1/inbox?ref=main"))
+        assertTrue(transport.calls.first().second.endsWith("/git/ref/heads/main"))
     }
 
 
@@ -284,7 +284,17 @@ class PeeLinkGitHubQueueClientTest {
 
     @Test
     fun treatsMissingInboxDirectoryAsEmptyQueue() {
-        val transport = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val transport = FakeTransport { _, path, _ ->
+            when {
+                path.endsWith("/git/ref/heads/main") ->
+                    GitHubHttpResponse(200, """{"object":{"sha":"commit-sha"}}""")
+                path.endsWith("/git/commits/commit-sha") ->
+                    GitHubHttpResponse(200, """{"tree":{"sha":"root-tree"}}""")
+                path.endsWith("/git/trees/root-tree") ->
+                    GitHubHttpResponse(200, """{"truncated":false,"tree":[]}""")
+                else -> GitHubHttpResponse(500, "unexpected $path")
+            }
+        }
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
         assertTrue(client.listInboxTasks().isEmpty())
     }
