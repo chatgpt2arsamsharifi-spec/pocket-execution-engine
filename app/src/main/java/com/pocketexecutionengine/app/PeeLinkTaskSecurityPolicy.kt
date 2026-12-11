@@ -21,7 +21,8 @@ object PeeLinkTaskSecurityPolicy {
     fun rejectionReason(
         task: PeeLinkTask,
         now: Instant = Instant.now(),
-        deviceWorkspaceOperationsEnabled: Boolean = false
+        deviceWorkspaceOperationsEnabled: Boolean = false,
+        devicePythonExecutionEnabled: Boolean = false
     ): String? {
         if (task.operationType !in setOf("run_python", "workspace")) return "Unsupported operation type"
         if (!task.expiresAt.isAfter(now)) return "Task has expired"
@@ -48,13 +49,14 @@ object PeeLinkTaskSecurityPolicy {
         if (task.requestedTests.length() != 0) return "Requested test suites are not supported"
 
         return when (task.operationType) {
-            "run_python" -> validatePythonTask(task)
+            "run_python" -> validatePythonTask(task, devicePythonExecutionEnabled)
             "workspace" -> validateWorkspaceTask(task, deviceWorkspaceOperationsEnabled)
             else -> "Unsupported operation type"
         }
     }
 
-    private fun validatePythonTask(task: PeeLinkTask): String? {
+    private fun validatePythonTask(task: PeeLinkTask, deviceEnabled: Boolean): String? {
+        if (!deviceEnabled) return "Remote Python execution is disabled on this device"
         if (task.permissionManifest.opt("allow_python_execution") != true) {
             return "Python execution permission was not explicitly granted as a boolean"
         }
