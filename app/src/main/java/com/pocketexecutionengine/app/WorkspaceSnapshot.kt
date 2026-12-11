@@ -32,6 +32,9 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
     companion object {
         const val MAX_FILES = 2000
         const val MAX_SCANNED_BYTES = 25L * 1024L * 1024L
+        const val MAX_DIRECTORY_ENTRIES = 5000
+        const val MAX_SCANNED_ENTRIES = 10000
+        const val MAX_DIRECTORY_DEPTH = 32
         private val EXCLUDED_DIRECTORIES = setOf(".git", ".gradle", ".idea", ".kotlin", ".svn", "build", "build-artifacts", "node_modules", ".venv", "venv", "__pycache__", ".ssh", "secrets", "credentials", "private", "certs")
         private val EXCLUDED_NAMES = setOf("local.properties", "google-services.json", "credentials.json", "id_rsa", "id_ed25519", ".env", ".npmrc", ".pypirc", ".netrc", "known_hosts", "authorized_keys")
         private val EXCLUDED_SUFFIXES = listOf(".keystore", ".jks", ".p12", ".pfx", ".pem", ".key", ".token", ".secret", ".crt", ".der")
@@ -41,15 +44,26 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
             val canonicalRoot = root.canonicalFile
             val files = linkedMapOf<String, WorkspaceFileRecord>()
             var scannedBytes = 0L
+            var scannedEntries = 0
 
-            fun visit(directory: File, relativeDirectory: String) {
+            fun visit(directory: File, relativeDirectory: String, depth: Int) {
+                require(depth <= MAX_DIRECTORY_DEPTH) {
+                    "Workspace snapshot exceeds the maximum directory depth of $MAX_DIRECTORY_DEPTH"
+                }
                 val children = directory.listFiles() ?: throw IllegalStateException("Cannot list workspace directory: $relativeDirectory")
+                require(children.size <= MAX_DIRECTORY_ENTRIES) {
+                    "Workspace directory exceeds the $MAX_DIRECTORY_ENTRIES entry snapshot limit"
+                }
+                scannedEntries += children.size
+                require(scannedEntries <= MAX_SCANNED_ENTRIES) {
+                    "Workspace snapshot exceeds the $MAX_SCANNED_ENTRIES scanned-entry limit"
+                }
                 children.sortedBy { it.name }.forEach { child ->
                     if (child.isSymbolicLink(canonicalRoot)) return@forEach
                     if (child.isDirectory) {
                         if (child.name.lowercase() !in EXCLUDED_DIRECTORIES) {
                             val relative = if (relativeDirectory.isEmpty()) child.name else "${relativeDirectory}/${child.name}"
-                            visit(child, relative)
+                            visit(child, relative, depth + 1)
                         }
                         return@forEach
                     }
@@ -63,7 +77,7 @@ data class WorkspaceSnapshot(val files: Map<String, WorkspaceFileRecord>) {
                 }
             }
 
-            visit(canonicalRoot, "")
+            visit(canonicalRoot, "", 0)
             return WorkspaceSnapshot(files)
         }
 
