@@ -434,7 +434,9 @@ class PeeLinkGitHubQueueClientTest {
     @Test
     fun inspectsOldRemoteClaimAsStaleWithoutTakingItOver() {
         val envelope = JSONObject()
+            .put("protocol_version", "1.0")
             .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
             .put("claimed_by", "device-other-001")
             .put("claimed_at", now.minusSeconds(13 * 60L).toString())
         val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
@@ -447,6 +449,54 @@ class PeeLinkGitHubQueueClientTest {
         assertTrue(claim.isStale(now))
         assertEquals(13L, claim.ageMinutes(now))
         assertEquals(1, transport.calls.size)
+    }
+
+
+    @Test
+    fun rejectsClaimWithUnsupportedProtocolOrMissingIdentityFields() {
+        val invalidEnvelopes = listOf(
+            JSONObject().put("protocol_version", "9.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000002").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "bad")
+                .put("claimed_by", "device-other-001").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "bad").put("claimed_at", now.toString()),
+            JSONObject().put("protocol_version", "1.0")
+                .put("task_id", "task-00000001").put("idempotency_key", "idem-00000001")
+                .put("claimed_by", "device-other-001").put("claimed_at", "not-an-instant")
+        )
+        invalidEnvelopes.forEach { envelope ->
+            val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+            val client = PeeLinkGitHubQueueClient(
+                "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+            )
+            assertThrows(IllegalArgumentException::class.java) {
+                client.inspectClaim("task-00000001")
+            }
+        }
+    }
+
+    @Test
+    fun rejectsClaimTimestampFarInFuture() {
+        val envelope = JSONObject()
+            .put("protocol_version", "1.0")
+            .put("task_id", "task-00000001")
+            .put("idempotency_key", "idem-00000001")
+            .put("claimed_by", "device-other-001")
+            .put("claimed_at", now.plusSeconds(6 * 60L).toString())
+        val transport = FakeTransport { _, _, _ -> contentResponse(envelope.toString()) }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.inspectClaim("task-00000001")
+        }
     }
 
     @Test
