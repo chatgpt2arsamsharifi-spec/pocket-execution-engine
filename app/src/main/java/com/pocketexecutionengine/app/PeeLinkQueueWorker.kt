@@ -158,12 +158,48 @@ class PeeLinkQueueWorker(
             )
             val activity = PeeLinkQueueActivityStore(applicationContext)
             val now = Instant.now()
-            val tasks = PeeLinkTaskScheduler.orderEligible(
-                tasks = queue.listInboxTasks().filter(::isSupportedTask),
-                now = now
-            ) { dependencyId ->
-                queue.readResult(dependencyId)?.status == PeeLinkStatus.COMPLETED
+            val discoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
+            val dueCandidates = discoveredTasks.filter { task ->
+                task.notBefore == null || !task.notBefore.isAfter(now)
             }
+            discoveredTasks.filter { task -> task.notBefore?.isAfter(now) == true }
+                .forEach { task ->
+                    activity.record(
+                        task.taskId,
+                        "scheduled_wait",
+                        "Task is scheduled for " + task.notBefore
+                    )
+                }
+
+            // Fetch each dependency Result once per poll cycle, even when several
+            // Tasks share the same prerequisite. Missing Results remain pending.
+            val dependencyIds = dueCandidates.flatMap { task ->
+                (0 until task.dependsOn.length()).map { index -> task.dependsOn.getString(index) }
+            }.distinct()
+            val dependencyResults = dependencyIds.associateWith { dependencyId ->
+                queue.readResult(dependencyId)
+            }
+            val dependencyReports = dueCandidates.associate { task ->
+                task.taskId to PeeLinkDependencyResolver.resolve(task) { dependencyId ->
+                    dependencyResults[dependencyId]
+                }
+            }
+            dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
+                .forEach { task ->
+                    val report = dependencyReports.getValue(task.taskId)
+                    activity.record(
+                        task.taskId,
+                        "dependency_wait",
+                        "Waiting for dependencies: " + report.waitingFor.joinToString(", ")
+                    )
+                }
+            val processableTasks = dueCandidates.filter { task ->
+                dependencyReports[task.taskId]?.state != PeeLinkDependencyState.WAITING
+            }
+            val tasks = PeeLinkTaskScheduler.orderEligible(
+                tasks = processableTasks,
+                now = now
+            ) { true }
             for (task in tasks.take(MAX_TASKS_PER_CYCLE)) {
                 if (isStopped || !prefs.getBoolean("enabled", false)) break
                 activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
@@ -184,6 +220,42 @@ class PeeLinkQueueWorker(
                 }
 
                 var cached = ledger.cachedResult(task.idempotencyKey)
+                val dependencyReport = dependencyReports[task.taskId]
+                if (cached == null && ledger.executionAttempts(task.idempotencyKey) == 0 &&
+                    dependencyReport?.state == PeeLinkDependencyState.BLOCKED
+                ) {
+                    val blockedResult = PeeLinkResult(
+                        taskId = task.taskId,
+                        status = PeeLinkStatus.FAILED,
+                        startedAt = null,
+                        completedAt = Instant.now(),
+                        executionDurationMs = 0,
+                        exitCode = null,
+                        structuredLogs = JSONArray(),
+                        errors = JSONArray().apply {
+                            dependencyReport.blockedBy.forEach { dependencyId ->
+                                put(
+                                    JSONObject()
+                                        .put("type", "dependency_not_completed")
+                                        .put("dependency_task_id", dependencyId)
+                                        .put("message", "A required Task ended without completing successfully")
+                                )
+                            }
+                        },
+                        testResults = JSONArray(),
+                        changedFiles = JSONArray(),
+                        artifactManifest = JSONArray(),
+                        retryable = false
+                    )
+                    ledger.cacheResult(task.idempotencyKey, blockedResult)
+                    queue.publishResult(blockedResult, task.idempotencyKey)
+                    activity.record(
+                        task.taskId,
+                        "failed",
+                        "Task blocked because a required dependency did not complete"
+                    )
+                    continue
+                }
                 val interruptedExecution = cached == null && ledger.isExecutionInProgress(task.idempotencyKey)
                 val pendingApprovedRerun = ledger.hasPendingApprovedRerun(task.idempotencyKey, task.taskId)
                 val cancellableCachedResult = cached != null && (

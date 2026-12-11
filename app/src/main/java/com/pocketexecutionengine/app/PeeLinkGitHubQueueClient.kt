@@ -69,11 +69,17 @@ class PeeLinkGitHubQueueClient(
             val name = entry.optString("name")
             if (!name.matches(Regex("[A-Za-z0-9._:-]{8,128}\\.json"))) continue
             val taskId = name.removeSuffix(".json")
+            // Transport errors still abort this poll and enter WorkManager retry.
+            // A malformed/expired individual Task must not starve healthy siblings.
             val file = readFile("bridge/v1/inbox/$name") ?: continue
-            val task = PeeLinkTask.fromJson(JSONObject(decodeContent(file)))
-            require(task.taskId == taskId) { "Task ID does not match its inbox filename" }
-            require(task.expiresAt.isAfter(clock())) { "Task has expired" }
-            tasks += task
+            try {
+                val task = PeeLinkTask.fromJson(JSONObject(decodeContent(file)))
+                require(task.taskId == taskId) { "Task ID does not match its inbox filename" }
+                require(task.expiresAt.isAfter(clock())) { "Task has expired" }
+                tasks += task
+            } catch (invalidTask: Exception) {
+                Log.w("PeeLinkQueue", "Skipping invalid or expired inbox entry")
+            }
         }
         return tasks
     }
