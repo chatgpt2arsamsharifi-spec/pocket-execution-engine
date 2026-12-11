@@ -165,7 +165,7 @@ Dependency Tasks are gated on a completed Result, not merely on a claim or runni
 
 The worker resolves each distinct dependency Result once per poll cycle. A dependent Task runs only after every prerequisite has a `completed` Result. Missing Results, queued/claimed/running prerequisites, retryable failures, and `needs_approval` remain in `dependency_wait`; they are not treated as success or as permanent failure. A cancelled prerequisite or a non-retryable failed prerequisite blocks a not-yet-started dependent Task: PEE publishes a terminal `failed` Result with a `dependency_not_completed` error naming each blocking Task. Tasks with a future `not_before` timestamp are shown as `scheduled_wait`.
 
-A malformed or expired individual inbox file is skipped and logged without starving valid sibling Tasks. Actual GitHub transport failures still fail the poll and use WorkManager's retry path. Missing dependency Results remain conservatively pending because the device cannot prove whether the prerequisite is merely delayed or unavailable.
+A malformed or expired individual inbox file is skipped and recorded as `invalid_task` in the local activity journal without starving valid sibling Tasks. Actual GitHub transport failures still fail the poll and use WorkManager's retry path. Missing dependency Results remain conservatively pending because the device cannot prove whether the prerequisite is merely delayed or unavailable.
 
 ## PEE Link retry policy foundation
 

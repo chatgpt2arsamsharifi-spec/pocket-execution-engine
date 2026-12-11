@@ -23,7 +23,7 @@ class PeeLinkDependencyResolverTest {
         outputRequirements = JSONObject(),
         permissionManifest = JSONObject(),
         retryPolicy = JSONObject(),
-        dependsOn = JSONArray().apply { dependencies.forEach(::put) }
+        dependsOn = JSONArray().apply { dependencies.forEach { put(it) } }
     )
 
     private fun result(

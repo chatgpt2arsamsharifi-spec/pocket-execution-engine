@@ -216,24 +216,31 @@ class PeeLinkGitHubQueueClientTest {
     }
 
     @Test
-    fun rejectsExpiredInboxTasks() {
+    fun skipsExpiredTaskWithoutStarvingValidSibling() {
         val expired = task(expiry = now.minusSeconds(1))
+        val valid = task(id = "task-00000002")
+        val invalidEntries = mutableListOf<String>()
         val transport = FakeTransport { method, path, _ ->
-            if (path.contains("/inbox?")) {
-                GitHubHttpResponse(200, """[{"type":"file","name":"task-00000001.json"}]""")
-            } else {
-                contentResponse(expired.toJson().toString())
+            when {
+                method == "GET" && path.contains("/inbox?") ->
+                    GitHubHttpResponse(200, """[
+                        {"type":"file","name":"task-00000001.json"},
+                        {"type":"file","name":"task-00000002.json"}
+                    ]""")
+                path.contains("task-00000001.json") -> contentResponse(expired.toJson().toString())
+                path.contains("task-00000002.json") -> contentResponse(valid.toJson().toString())
+                else -> GitHubHttpResponse(500, "unexpected $method $path")
             }
         }
         val client = PeeLinkGitHubQueueClient(
-            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now },
+            onInvalidInboxEntry = invalidEntries::add
         )
-        try {
-            client.listInboxTasks()
-            fail("Expired task must be rejected")
-        } catch (expected: IllegalArgumentException) {
-            assertTrue(expected.message!!.contains("expired"))
-        }
+
+        val tasks = client.listInboxTasks()
+
+        assertEquals(listOf(valid.taskId), tasks.map { it.taskId })
+        assertEquals(listOf(expired.taskId), invalidEntries)
     }
 
     @Test

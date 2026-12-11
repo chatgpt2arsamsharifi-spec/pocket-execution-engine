@@ -150,13 +150,16 @@ class PeeLinkQueueWorker(
             val ledger = SharedPreferencesPeeLinkTaskLedger(
                 applicationContext.getSharedPreferences("pee_link_task_ledger", Context.MODE_PRIVATE)
             )
+            val activity = PeeLinkQueueActivityStore(applicationContext)
             val queue = PeeLinkGitHubQueueClient(
                 repository = repository,
                 branch = branch,
                 tokenProvider = { tokenProvider() },
-                ledger = ledger
+                ledger = ledger,
+                onInvalidInboxEntry = { taskId ->
+                    activity.record(taskId, "invalid_task", "Skipped malformed or expired inbox Task")
+                }
             )
-            val activity = PeeLinkQueueActivityStore(applicationContext)
             val now = Instant.now()
             val discoveredTasks = queue.listInboxTasks().filter(::isSupportedTask)
             val dueCandidates = discoveredTasks.filter { task ->

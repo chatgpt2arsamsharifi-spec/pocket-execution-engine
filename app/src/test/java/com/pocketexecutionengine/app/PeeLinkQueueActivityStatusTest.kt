@@ -16,7 +16,10 @@ class PeeLinkQueueActivityStatusTest {
             "failed",
             "cancelled",
             "needs_approval",
-            "worker_error"
+            "worker_error",
+            "dependency_wait",
+            "scheduled_wait",
+            "invalid_task"
         )
 
         assertTrue(PeeLinkQueueActivityStore.ALLOWED_STATUSES.containsAll(workerStates))

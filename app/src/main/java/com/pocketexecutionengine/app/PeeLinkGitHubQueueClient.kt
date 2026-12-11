@@ -47,7 +47,8 @@ class PeeLinkGitHubQueueClient(
     private val tokenProvider: () -> String,
     private val transport: GitHubHttpTransport = UrlConnectionGitHubTransport(tokenProvider),
     private val ledger: PeeLinkTaskLedger,
-    private val clock: () -> Instant = { Instant.now() }
+    private val clock: () -> Instant = { Instant.now() },
+    private val onInvalidInboxEntry: (String) -> Unit = {}
 ) {
     init {
         require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
@@ -78,7 +79,7 @@ class PeeLinkGitHubQueueClient(
                 require(task.expiresAt.isAfter(clock())) { "Task has expired" }
                 tasks += task
             } catch (invalidTask: Exception) {
-                Log.w("PeeLinkQueue", "Skipping invalid or expired inbox entry")
+                onInvalidInboxEntry(taskId)
             }
         }
         return tasks
