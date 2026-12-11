@@ -53,7 +53,13 @@
       "type": "array",
       "maxItems": 100,
       "items": {
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "source"],
+        "properties": {
+          "type": { "const": "run_python" },
+          "source": { "type": "string", "minLength": 1, "maxLength": 131072 }
+        }
       }
     },
     "requested_tests": {
@@ -81,6 +87,7 @@
     },
     "permission_manifest": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "allow_python_execution": {
           "type": "boolean"
