@@ -328,3 +328,5 @@ Claim inspection validates protocol version, Task ID, idempotency key, owner ID,
 
 
 When a create-only claim collides, PEE validates the existing claim envelope against the inbox Task's exact idempotency key before classifying it as owned by this device or another device. Malformed or mismatched claim records are rejected and never treated as proof of ownership.
+
+Inbox validation also rejects all Tasks that reuse the same idempotency key under different Task IDs. Every conflicting entry is surfaced as invalid and excluded from execution, preventing two devices from independently claiming logically duplicated work in the same configured queue snapshot. This is a conservative conflict policy, not a distributed lease or a guarantee against manually creating equivalent work under different keys.
