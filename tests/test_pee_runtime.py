@@ -55,6 +55,16 @@ class WorkspaceRuntimeTests(unittest.TestCase):
         self.assertLessEqual(len(result["stdout"]), 64 * 1024)
         self.assertIn("PEE output truncated", result["stdout"])
 
+    def test_task_cooperative_timeout_stops_python_loop(self):
+        result = json.loads(run_task("while True:\\n    pass", timeout_seconds=0.02))
+        self.assertEqual(result["exit_code"], 1)
+        self.assertEqual(result["error"]["type"], "TimeoutError")
+        self.assertIn("cooperative execution deadline", result["error"]["message"])
+
+    def test_task_timeout_must_be_bounded(self):
+        with self.assertRaises(ValueError):
+            run_task("pass", timeout_seconds=301)
+
     def test_relative_file_io_uses_workspace(self):
         run_code("open('created.txt', 'w').write('local')")
         self.assertEqual(read_file("created.txt"), "local")
