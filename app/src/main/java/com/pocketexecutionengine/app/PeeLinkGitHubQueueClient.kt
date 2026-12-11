@@ -104,6 +104,15 @@ class PeeLinkGitHubQueueClient(
         return PeeLinkClaimOutcome.CLAIMED_BY_ANOTHER_DEVICE
     }
 
+    /** Reads one published Result, returning null until the Task has a Result file. */
+    fun readResult(taskId: String): PeeLinkResult? {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
+        val file = readFile("bridge/v1/results/$taskId.json") ?: return null
+        val result = PeeLinkResult.fromJson(JSONObject(decodeContent(file)))
+        require(result.taskId == taskId) { "Result Task ID does not match its repository path" }
+        return result
+    }
+
     fun publishResult(result: PeeLinkResult, idempotencyKey: String? = null): String {
         val path = "bridge/v1/results/${result.taskId}.json"
         val existing = readFile(path)
