@@ -376,9 +376,30 @@ class PeeLinkQueueWorker(
                 require(source.isNotBlank() && source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
                     "Python source is empty or exceeds the 128 KiB task limit"
                 }
-                val response = JSONObject(
-                    executorSession.execute(source, MAX_STEP_TIMEOUT_SECONDS)
-                )
+                val remainingMillis = executionBudget.remainingMillis()
+                if (remainingMillis <= 0L) {
+                    exitCode = TASK_TIMEOUT_EXIT_CODE
+                    errors.put(
+                        JSONObject().put("type", "task_timeout")
+                            .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget")
+                    )
+                    break
+                }
+                val stepTimeoutSeconds = ((remainingMillis + 999L) / 1_000L)
+                    .coerceAtMost(MAX_STEP_TIMEOUT_SECONDS.toLong())
+                    .coerceAtLeast(1L)
+                    .toInt()
+                val response = kotlinx.coroutines.withTimeoutOrNull(remainingMillis) {
+                    JSONObject(executorSession.execute(source, stepTimeoutSeconds))
+                }
+                if (response == null || executionBudget.isExpired()) {
+                    exitCode = TASK_TIMEOUT_EXIT_CODE
+                    errors.put(
+                        JSONObject().put("type", "task_timeout")
+                            .put("message", "Task exceeded the ${MAX_TASK_EXECUTION_MILLIS / 60_000} minute total execution budget; active Python execution was interrupted")
+                    )
+                    break
+                }
                 val stdout = response.optString("stdout")
                 val stderr = response.optString("stderr")
                 if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
