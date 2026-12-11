@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -54,6 +55,15 @@ fun GitHubBuildPanel(
     var kotlinReport by remember { mutableStateOf<KotlinProjectReport?>(null) }
     var buildJob by remember { mutableStateOf<Job?>(null) }
     var selectedBuildOperation by remember { mutableStateOf(BuildOperation.BUILD_AND_TEST) }
+    val bridgePreferences = remember(context) {
+        context.getSharedPreferences(PeeLinkQueueScheduler.PREFS, android.content.Context.MODE_PRIVATE)
+    }
+    var allowRemotePython by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_remote_python", false))
+    }
+    var bridgeEnabled by remember {
+        mutableStateOf(bridgePreferences.getBoolean("enabled", false))
+    }
     var buildStatus by remember { mutableStateOf("Select a repository to inspect its branches.") }
 
     fun client(): GitHubActionsClient {
@@ -282,6 +292,86 @@ fun GitHubBuildPanel(
                 "Selected: ${selectedRepository?.fullName ?: "none"} / ${selectedBranch?.name ?: "no branch"}",
                 style = MaterialTheme.typography.bodySmall
             )
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("PEE Link automatic task queue", style = MaterialTheme.typography.titleSmall)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowRemotePython,
+                            onCheckedChange = { enabled ->
+                                allowRemotePython = enabled
+                                bridgePreferences.edit().putBoolean("allow_remote_python", enabled).commit()
+                                if (!enabled && bridgeEnabled) {
+                                    PeeLinkQueueScheduler.disable(context)
+                                    bridgeEnabled = false
+                                    buildStatus = "Automatic queue paused. Remote Python execution permission was disabled."
+                                }
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow remote Python execution")
+                            Text(
+                                "Only enable for tasks from a repository you trust. Python runs with PEE app permissions and is not an OS sandbox.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Text(
+                        if (bridgeEnabled) "Automatic polling enabled · WorkManager checks about every 15 minutes when network is available."
+                        else "Automatic polling is off.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val repository = selectedRepository
+                                val branch = selectedBranch
+                                if (repository != null && branch != null) {
+                                    try {
+                                        PeeLinkQueueScheduler.configure(
+                                            context = context,
+                                            repository = repository.fullName,
+                                            branch = branch.name,
+                                            clientId = clientId,
+                                            allowRemotePython = allowRemotePython,
+                                            enabled = true
+                                        )
+                                        bridgeEnabled = true
+                                        buildStatus = "PEE Link automatic queue enabled for ${repository.fullName}@${branch.name}. Background checks use Android WorkManager's 15-minute minimum interval."
+                                        onStatus(buildStatus)
+                                    } catch (error: Exception) {
+                                        buildStatus = "Could not enable PEE Link: ${error.message}"
+                                        onStatus(buildStatus)
+                                    }
+                                }
+                            },
+                            enabled = connected && allowRemotePython && clientId.isNotBlank() &&
+                                selectedRepository != null && selectedBranch != null && !syncing
+                        ) { Text(if (bridgeEnabled) "Update queue" else "Enable queue") }
+                        OutlinedButton(
+                            onClick = {
+                                PeeLinkQueueScheduler.checkNow(context)
+                                buildStatus = "A queue check was scheduled."
+                                onStatus(buildStatus)
+                            },
+                            enabled = connected && bridgeEnabled && allowRemotePython
+                        ) { Text("Check now") }
+                        OutlinedButton(
+                            onClick = {
+                                PeeLinkQueueScheduler.disable(context)
+                                bridgeEnabled = false
+                                buildStatus = "PEE Link automatic queue disabled."
+                                onStatus(buildStatus)
+                            },
+                            enabled = bridgeEnabled
+                        ) { Text("Disable") }
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { showSyncWarning = true },
