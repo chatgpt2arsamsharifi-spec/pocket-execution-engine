@@ -197,3 +197,10 @@ is not retried, and its requested artifacts are not uploaded.
 Before invoking local Python, the device synchronously persists an execution-started marker keyed by the Task idempotency key. After the structured execution result is durably cached, it clears that marker. If the app restarts and finds a marker without a cached result, the previous execution outcome is ambiguous: PEE publishes `needs_approval` and refuses automatic replay. This avoids silently repeating potentially non-idempotent side effects after a crash.
 
 This is intentionally conservative. It cannot reconstruct output lost in a crash between Python side effects and result persistence. The user must inspect workspace changes before explicitly authorizing another attempt. The guarantee remains at-least-once for the narrow crash window before the journal/result boundary, not exactly-once execution.
+
+
+## Execution security policy
+
+The currently supported queue operation is deliberately limited to `run_python` in the default PEE workspace. Immediately before execution, the worker revalidates Task freshness, rejects creation timestamps more than five minutes in the future, caps Task validity to seven days, requires the explicit `allow_python_execution` grant, rejects unknown permission flags, and accepts only `type` plus `source` on each execution step. The JSON Schema mirrors the closed permission and step shapes.
+
+These checks reduce protocol ambiguity and accidental privilege expansion. They do not sandbox Python: accepted code executes in the PEE app process with the app's available permissions, filesystem access, and network access. Only enable remote execution for a repository and task author you trust. No claim of OS-level isolation or network denial is made.
