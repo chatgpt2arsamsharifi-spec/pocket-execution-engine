@@ -67,7 +67,7 @@ class GitHubTransportRetryPolicyTest {
     fun recognizesPrimaryAndSecondaryRateLimitResponses() {
         val primary = GitHubTransportRetryPolicy.decide(
             "GET", 403,
-            mapOf("X-RateLimit-Remaining" to "0", "X-RateLimit-Reset" to "1100"),
+            mapOf("X-RateLimit-Remaining" to "0", "X-RateLimit-Reset" to "1005"),
             "",
             1,
             nowEpochSeconds = 1000
