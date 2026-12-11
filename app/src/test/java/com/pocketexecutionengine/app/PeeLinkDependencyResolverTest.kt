@@ -46,6 +46,53 @@ class PeeLinkDependencyResolverTest {
     )
 
     @Test
+    fun detectsEveryMemberOfDirectAndIndirectCyclesButNotDependents() {
+        val a = task("task-cycle-bbbbbbbb").copy(
+            taskId = "task-cycle-aaaaaaaa",
+            idempotencyKey = "idem-cycle-aaaaaaaa"
+        )
+        val b = task("task-cycle-cccccccc").copy(
+            taskId = "task-cycle-bbbbbbbb",
+            idempotencyKey = "idem-cycle-bbbbbbbb"
+        )
+        val c = task("task-cycle-aaaaaaaa").copy(
+            taskId = "task-cycle-cccccccc",
+            idempotencyKey = "idem-cycle-cccccccc"
+        )
+        val dependent = task("task-cycle-aaaaaaaa").copy(
+            taskId = "task-outside-000001",
+            idempotencyKey = "idem-outside-000001"
+        )
+
+        assertEquals(
+            setOf("task-cycle-aaaaaaaa", "task-cycle-bbbbbbbb", "task-cycle-cccccccc"),
+            PeeLinkDependencyResolver.findCycles(listOf(a, b, c, dependent))
+        )
+    }
+
+    @Test
+    fun acyclicDependencyChainHasNoCycles() {
+        val parent = task().copy(
+            taskId = "task-chain-parent-01",
+            idempotencyKey = "idem-chain-parent-01",
+            dependsOn = JSONArray()
+        )
+        val child = task("task-chain-parent-01").copy(
+            taskId = "task-chain-child-01",
+            idempotencyKey = "idem-chain-child-01"
+        )
+        val grandchild = task("task-chain-child-01").copy(
+            taskId = "task-chain-grandchild-1",
+            idempotencyKey = "idem-chain-grandchild-1"
+        )
+
+        assertEquals(
+            emptySet<String>(),
+            PeeLinkDependencyResolver.findCycles(listOf(parent, child, grandchild))
+        )
+    }
+
+    @Test
     fun taskWithoutDependenciesIsReady() {
         val report = PeeLinkDependencyResolver.resolve(task()) { null }
         assertEquals(PeeLinkDependencyState.READY, report.state)
