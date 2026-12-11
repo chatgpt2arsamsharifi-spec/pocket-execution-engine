@@ -142,7 +142,7 @@ class PeeLinkGitHubQueueClient(
         val task = PeeLinkTask.fromJson(JSONObject(decodeContent(taskFile)))
         require(task.taskId == taskId) { "Task ID does not match its inbox path" }
         require(task.expiresAt.isAfter(clock())) { "Expired Tasks cannot be approved for rerun" }
-        require(PeeLinkTaskSecurityPolicy.rejectionReason(task) == null) {
+        require(PeeLinkTaskSecurityPolicy.rejectionReason(task, clock()) == null) {
             "Task no longer satisfies the execution security policy"
         }
         val currentResult = readResult(taskId)
