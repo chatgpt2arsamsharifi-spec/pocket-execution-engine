@@ -190,3 +190,10 @@ checks for cancellation between Python execution steps and immediately after
 each step. A marker cannot forcibly interrupt arbitrary Python currently
 blocked inside one step. A cancelled Task is published with status `cancelled`,
 is not retried, and its requested artifacts are not uploaded.
+
+
+## Crash-safe execution journal
+
+Before invoking local Python, the device synchronously persists an execution-started marker keyed by the Task idempotency key. After the structured execution result is durably cached, it clears that marker. If the app restarts and finds a marker without a cached result, the previous execution outcome is ambiguous: PEE publishes `needs_approval` and refuses automatic replay. This avoids silently repeating potentially non-idempotent side effects after a crash.
+
+This is intentionally conservative. It cannot reconstruct output lost in a crash between Python side effects and result persistence. The user must inspect workspace changes before explicitly authorizing another attempt. The guarantee remains at-least-once for the narrow crash window before the journal/result boundary, not exactly-once execution.
