@@ -16,13 +16,21 @@ class PeeLinkProtocolTest {
         .put("idempotency_key", "idem-00000001")
         .put("created_at", "2026-12-10T10:00:00Z")
         .put("expires_at", "2026-12-10T11:00:00Z")
-        .put("operation_type", "execute_python")
+        .put("operation_type", "run_python")
         .put("project_reference", JSONObject().put("workspace", "default"))
-        .put("input_manifest", JSONObject().put("script", "main.py"))
-        .put("execution_steps", JSONArray().put(JSONObject().put("kind", "run_python")))
+        .put("input_manifest", JSONObject().put("files", JSONArray().put(
+            JSONObject().put("path", "data/input.txt")
+                .put("size_bytes", 4)
+                .put("sha256", "a".repeat(64))
+        )))
+        .put("execution_steps", JSONArray().put(
+            JSONObject().put("type", "run_python").put("source", "print('hello')")
+        ))
         .put("requested_tests", JSONArray())
         .put("output_requirements", JSONObject().put("stdout", true))
-        .put("permission_manifest", JSONObject().put("workspace_write", false))
+        .put("permission_manifest", JSONObject()
+            .put("allow_python_execution", true)
+            .put("allow_input_download", true))
         .put("retry_policy", JSONObject().put("max_attempts", 1))
 
     @Test
@@ -30,8 +38,10 @@ class PeeLinkProtocolTest {
         val parsed = PeeLinkTask.fromJson(taskJson())
         val encoded = parsed.toJson()
         assertEquals("task-00000001", encoded.getString("task_id"))
-        assertEquals("execute_python", encoded.getString("operation_type"))
-        assertEquals("main.py", encoded.getJSONObject("input_manifest").getString("script"))
+        assertEquals("run_python", encoded.getString("operation_type"))
+        val input = encoded.getJSONObject("input_manifest").getJSONArray("files").getJSONObject(0)
+        assertEquals("data/input.txt", input.getString("path"))
+        assertEquals(4, input.getInt("size_bytes"))
         assertEquals(1, encoded.getJSONArray("execution_steps").length())
     }
 

@@ -136,6 +136,8 @@ The Android app now includes a WorkManager-backed queue consumer:
 - Polling is disabled by default. The user must explicitly enable the queue and separately opt in to at least one capability: remote Python or structured workspace operations.
 - Disconnecting GitHub or disabling all enabled remote-execution capabilities cancels scheduled queue work.
 - Supported operation types are `run_python` and `workspace`. Python Tasks require both the device-level remote-Python switch and `permission_manifest.allow_python_execution: true`. Workspace Tasks require the independent device-level workspace switch plus explicit `allow_workspace_read` and `allow_workspace_write` booleans; each step is checked against its required grant.
+- Optional Task inputs are described by `input_manifest.files`. The device owner must separately enable **Allow Task input downloads** (off by default), and the Task must set `permission_manifest.allow_input_download: true`. Each manifest item contains only a workspace-relative `path`, exact `size_bytes`, and lowercase SHA-256 digest. PEE derives the remote path as `bridge/v1/inputs/{task_id}/{path}`; the manifest cannot select arbitrary repository paths.
+- Input transfer is limited to 10 files, 1 MiB per file, 5 MiB total, and 60 seconds. Files are downloaded and all sizes/digests verified before any workspace write begins. Materialization creates new files only, rejects traversal, sensitive/excluded paths, symbolic-link parents, case-colliding paths, and existing targets. If a commit step fails or cancellation arrives, files and empty directories created by that materialization attempt are rolled back. Existing workspace files are never overwritten.
 - Python steps use `{"type":"run_python","source":"print(6 * 7)"}`. Source is limited to 128 KiB per step. Workspace steps use the bounded `list_files`, `read_file`, and `write_file` vocabulary documented below.
 - Python Tasks execute through the dedicated embedded Python executor. Workspace Tasks use a separate file-operation engine and do not start Python. Both return structured logs, exit status, changed paths, and errors.
 - The worker claims Tasks using a create-only claim marker and publishes a `running` Result before starting the approved local operation, so the remote queue can distinguish active work from an unprocessed inbox item.
@@ -149,7 +151,42 @@ The Android app now includes a WorkManager-backed queue consumer:
 
 **Delivery semantics:** The queue uses claims and a durable result cache to reduce duplicate work and recover after an upload interruption. A device/process crash in the narrow interval after Python side effects occur but before the result is durably cached can still cause the task to execute again. Tasks that perform external side effects should therefore be idempotent. Exactly-once arbitrary Python execution is not claimed.
 
-The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, arbitrary file operations, dependency installation, remote shell, Kotlin compilation, test execution requests, approval workflows, ETag polling, or physical-device validation. Inbox discovery uses non-recursive Git Trees API traversal instead of the Contents API's 1,000-entry directory listing. If GitHub marks an individual directory tree as truncated, polling fails explicitly rather than silently skipping Tasks; very large inbox sharding remains future work. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+The current implementation is a first executable slice, not the full PEE Link specification. It does not yet support FCM wake-ups, delete/rename or arbitrary filesystem access, dependency installation, remote shell, Kotlin compilation, test execution requests, ETag polling, or physical-device validation. Workspace list/read/write operations and one-time owner-approved recovery from ambiguous execution are implemented, but remain bounded and permission-gated. Inbox discovery uses non-recursive Git Trees API traversal instead of the Contents API's 1,000-entry directory listing. If GitHub marks an individual directory tree as truncated, polling fails explicitly rather than silently skipping Tasks; very large inbox sharding remains future work. Unsupported tasks remain unclaimed in the inbox for a later compatible worker.
+
+### Task input manifest and automatic materialization
+
+ChatGPT or another authorized producer places each input file in the selected queue repository at:
+
+```text
+bridge/v1/inputs/{task_id}/{relative_path}
+```
+
+The producer must publish all input blobs before making the Task visible in `bridge/v1/inbox/{task_id}.json`. Prefer one Git Data commit containing the input blobs and the inbox Task together, then advance the selected branch without force-pushing. This prevents the 15-minute polling worker from discovering a Task before its inputs exist. For binary inputs, the producer can create Git blobs using Base64 encoding; the manifest digest is computed from the original decoded bytes, not the Base64 text.
+
+The Task references those files without embedding file bytes or accepting an arbitrary repository source path:
+
+```json
+{
+  "input_manifest": {
+    "files": [
+      {
+        "path": "data/source.csv",
+        "size_bytes": 2048,
+        "sha256": "<64 lowercase hexadecimal characters>"
+      }
+    ]
+  },
+  "permission_manifest": {
+    "allow_input_download": true
+  }
+}
+```
+
+The owner must also enable **Allow Task input downloads** on the phone. This capability is independent from remote Python, workspace-operation, and artifact-upload switches. Empty input manifests need no input-download grant.
+
+The worker derives the repository path from the Task ID and manifest-relative path, downloads through the GitHub Contents API, then verifies exact byte count and SHA-256 before writing anything. Current bounds are 10 files, 1 MiB per file, 5 MiB total, and a 60-second materialization budget. Transport failures happen before project code runs, clear the local execution-start marker, and roll back the attempt counter so network retries do not consume the Task's execution retry budget. The manifest rejects duplicate/case-colliding paths, unknown fields, traversal, excluded/sensitive paths, paths deeper than the workspace's 32-directory limit, and malformed digests. PEE creates new files only; an existing destination with different bytes is an error, never an implicit overwrite. If an existing regular file already matches the exact expected size and digest, PEE treats it as an input committed by an earlier interrupted attempt and leaves it untouched. Download and verification complete for every file before the write phase. If a write or cancellation fails during materialization, files and empty directories created by that attempt are rolled back. The normal pre/post workspace snapshot includes the newly materialized inputs in the Task's `changed_files` report.
+
+This is a repository-backed input transport, not a general-purpose file browser or remote filesystem mount. The GitHub repository remains the transport; all writes happen locally in the app-private PEE workspace.
 
 ### Workspace change reports and bounded artifact uploads
 
@@ -204,7 +241,7 @@ ChatGPT authoring checklist:
 6. Use `priority`, `not_before`, and `depends_on` only when the workflow needs them.
 7. Publish the JSON file to the selected inbox branch and report the Task ID. Then read its Result from `bridge/v1/results/{task_id}.json` when PEE publishes it.
 
-Dependency Tasks are gated on a completed Result, not merely on a claim or running marker. If a dependency fails or never publishes a completed Result, dependent Tasks remain queued. This first scheduler does not automatically cancel dependents or resolve dependency cycles; authors should only reference already-created Tasks and avoid cycles.
+Dependency Tasks are gated on a completed Result, not merely on a claim or running marker. Missing, running, retryable-failed, and approval-pending prerequisites remain waiting. A cancelled or terminally failed prerequisite blocks a not-yet-started dependent Task. The worker also detects direct and indirect cycles among valid inbox Tasks before claiming them: every Task that participates in a cycle receives a terminal failed Result with a `dependency_cycle` error, and no member of that cycle is executed. Tasks that merely depend on a cycle become blocked after the cycle's terminal Results are published. Cycle detection uses an iterative graph walk so a long dependency chain does not consume the call stack.
 
 
 ## Dependency resolution and queue resilience
@@ -221,7 +258,7 @@ On worker startup, PEE also reconciles the persisted delayed-wake marker against
 The queue computes the earliest future wake-up across Task `not_before` timestamps and durable retry timestamps. A single persisted wake-up is maintained; a newly discovered earlier deadline replaces a later one, while a later deadline never postpones an earlier wake. Timestamp-specific WorkManager names allow a running wake worker to schedule its successor without replacing itself. Wake-ups remain subject to Android scheduling, network constraints, Doze, and battery policy, so they are not guaranteed exact-time alarms. Emergency Stop clears the persisted wake and cancels tagged queue work.
 
 
-The worker resolves each distinct dependency Result once per poll cycle. A dependent Task runs only after every prerequisite has a `completed` Result. Missing Results, queued/claimed/running prerequisites, retryable failures, and `needs_approval` remain in `dependency_wait`; they are not treated as success or as permanent failure. A cancelled prerequisite or a non-retryable failed prerequisite blocks a not-yet-started dependent Task: PEE publishes a terminal `failed` Result with a `dependency_not_completed` error naming each blocking Task. Tasks with a future `not_before` timestamp are shown as `scheduled_wait`.
+The worker resolves each distinct dependency Result once per poll cycle. A dependent Task runs only after every prerequisite has a `completed` Result. Missing Results, queued/claimed/running prerequisites, retryable failures, and `needs_approval` remain in `dependency_wait`; they are not treated as success or as permanent failure. A cancelled prerequisite or a non-retryable failed prerequisite blocks a not-yet-started dependent Task: PEE publishes a terminal `failed` Result with a `dependency_not_completed` error naming each blocking Task. Direct and indirect dependency cycles are detected before claims; cycle members receive terminal `failed` Results with `dependency_cycle`, while unrelated Tasks and Tasks that only depend on a cycle are not incorrectly classified as cycle members. Tasks with a future `not_before` timestamp are shown as `scheduled_wait`.
 
 A malformed or expired individual inbox file is skipped and recorded as `invalid_task` in the local activity journal without starving valid sibling Tasks. Actual GitHub transport failures still fail the poll and use WorkManager's retry path. Missing dependency Results remain conservatively pending because the device cannot prove whether the prerequisite is merely delayed or unavailable.
 

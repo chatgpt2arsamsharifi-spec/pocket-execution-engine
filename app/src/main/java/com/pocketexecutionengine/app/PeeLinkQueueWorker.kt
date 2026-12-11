@@ -39,6 +39,7 @@ object PeeLinkQueueScheduler {
         allowRemotePython: Boolean,
         allowArtifactUploads: Boolean = false,
         allowRemoteWorkspaceOperations: Boolean = false,
+        allowInputDownloads: Boolean = false,
         enabled: Boolean
     ) {
         require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
@@ -52,6 +53,7 @@ object PeeLinkQueueScheduler {
             .putBoolean("allow_remote_python", allowRemotePython)
             .putBoolean("allow_artifact_uploads", allowArtifactUploads)
             .putBoolean("allow_remote_workspace_operations", allowRemoteWorkspaceOperations)
+            .putBoolean("allow_input_downloads", allowInputDownloads)
             .putBoolean("enabled", enabled)
         if (!prefs.contains("device_id")) editor.putString("device_id", UUID.randomUUID().toString())
         check(editor.commit()) { "Could not save PEE Link queue settings" }
@@ -346,23 +348,25 @@ class PeeLinkQueueWorker(
             val now = Instant.now()
             val allowRemoteWorkspaceOperations = prefs.getBoolean("allow_remote_workspace_operations", false)
             val allowRemotePython = prefs.getBoolean("allow_remote_python", false)
+            val allowInputDownloads = prefs.getBoolean("allow_input_downloads", false)
             val inboxTasks = queue.listInboxTasks()
             inboxTasks.filter { task ->
                 (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
-                    (task.operationType == "run_python" && !allowRemotePython)
+                    (task.operationType == "run_python" && !allowRemotePython) ||
+                    (runCatching { PeeLinkInputManifest.parse(task.inputManifest).isNotEmpty() }.getOrDefault(false) &&
+                        !allowInputDownloads)
             }.forEach { task ->
-                activity.record(
-                    task.taskId,
-                    "permission_wait",
-                    if (task.operationType == "workspace") {
+                val detail = when {
+                    task.operationType == "workspace" && !allowRemoteWorkspaceOperations ->
                         "Workspace Task is waiting for the device owner's workspace-operation opt-in"
-                    } else {
+                    task.operationType == "run_python" && !allowRemotePython ->
                         "Python Task is waiting for the device owner's remote-Python opt-in"
-                    }
-                )
+                    else -> "Task inputs are waiting for the device owner's input-download opt-in"
+                }
+                activity.record(task.taskId, "permission_wait", detail)
             }
             val allDiscoveredTasks = inboxTasks.filter { task ->
-                isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython)
+                isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython, allowInputDownloads)
             }
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
@@ -401,10 +405,21 @@ class PeeLinkQueueWorker(
             val dependencyResults = dependencyIds.associateWith { dependencyId ->
                 queue.readResult(dependencyId)
             }
+            val dependencyCycleTaskIds = PeeLinkDependencyResolver.findCycles(inboxTasks)
             val dependencyReports = dueCandidates.associate { task ->
-                task.taskId to PeeLinkDependencyResolver.resolve(task) { dependencyId ->
+                val report = PeeLinkDependencyResolver.resolve(task) { dependencyId ->
                     dependencyResults[dependencyId]
                 }
+                val cycleDependencies = (0 until task.dependsOn.length())
+                    .map { index -> task.dependsOn.getString(index) }
+                    .filter { it in dependencyCycleTaskIds }
+                task.taskId to if (task.taskId in dependencyCycleTaskIds) {
+                    report.copy(
+                        state = PeeLinkDependencyState.BLOCKED,
+                        waitingFor = emptyList(),
+                        blockedBy = cycleDependencies.ifEmpty { listOf(task.taskId) }
+                    )
+                } else report
             }
             dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
                 .forEach { task ->
@@ -436,6 +451,7 @@ class PeeLinkQueueWorker(
                     break
                 }
                 if (isStopped || !prefs.getBoolean("enabled", false)) break
+                val taskRequiresInputDownloads = PeeLinkInputManifest.parse(task.inputManifest).isNotEmpty()
                 activity.record(task.taskId, "queued", "Task discovered in GitHub inbox")
 
                 when (queue.claimTask(task, deviceId)) {
@@ -477,11 +493,22 @@ class PeeLinkQueueWorker(
                         structuredLogs = JSONArray(),
                         errors = JSONArray().apply {
                             dependencyReport.blockedBy.forEach { dependencyId ->
+                                val isCycle = task.taskId in dependencyCycleTaskIds
                                 put(
                                     JSONObject()
-                                        .put("type", "dependency_not_completed")
+                                        .put(
+                                            "type",
+                                            if (isCycle) "dependency_cycle" else "dependency_not_completed"
+                                        )
                                         .put("dependency_task_id", dependencyId)
-                                        .put("message", "A required Task ended without completing successfully")
+                                        .put(
+                                            "message",
+                                            if (isCycle) {
+                                                "The Task dependency graph contains a cycle; no Task in the cycle was executed"
+                                            } else {
+                                                "A required Task ended without completing successfully"
+                                            }
+                                        )
                                 )
                             }
                         },
@@ -495,7 +522,11 @@ class PeeLinkQueueWorker(
                     activity.record(
                         task.taskId,
                         "failed",
-                        "Task blocked because a required dependency did not complete"
+                        if (task.taskId in dependencyCycleTaskIds) {
+                            "Task rejected because its dependency graph contains a cycle"
+                        } else {
+                            "Task blocked because a required dependency did not complete"
+                        }
                     )
                     continue
                 }
@@ -625,7 +656,8 @@ class PeeLinkQueueWorker(
                     val securityRejection = PeeLinkTaskSecurityPolicy.rejectionReason(
                         task,
                         deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
-                        devicePythonExecutionEnabled = allowRemotePython
+                        devicePythonExecutionEnabled = allowRemotePython,
+                        deviceInputDownloadsEnabled = allowInputDownloads
                     )
                     if (securityRejection != null) {
                         val rejected = PeeLinkResult(
@@ -650,9 +682,9 @@ class PeeLinkQueueWorker(
                         activity.record(task.taskId, "failed", "Task rejected by execution security policy")
                         continue
                     }
-                    // Publish the observable running state before recording that Python
-                    // has started. A transport failure here is safe to retry and must not
-                    // create a false interrupted-execution approval requirement.
+                    // Publish the observable running state before recording that local
+                    // Task work has started. A transport failure here is safe to retry and
+                    // must not create a false interrupted-execution approval requirement.
                     val runningAt = Instant.now()
                     activity.record(task.taskId, "running", "Preparing approved local Task operation")
                     PeeLinkExecutionStart.begin(
@@ -682,10 +714,28 @@ class PeeLinkQueueWorker(
                             ledger.clearPendingApprovedRerun(task.idempotencyKey, task.taskId)
                         }
                     )
-                    executeTask(task, allowRemoteWorkspaceOperations) {
-                        isStopped || !prefs.getBoolean("enabled", false) ||
-                            queue.isCancellationRequested(task.taskId)
-                    }.also {
+                    val taskExecutionResult = try {
+                        executeTask(
+                            task = task,
+                            queue = queue,
+                            deviceWorkspaceOperationsEnabled = allowRemoteWorkspaceOperations,
+                            deviceInputDownloadsEnabled = allowInputDownloads
+                        ) {
+                            isStopped || !prefs.getBoolean("enabled", false) ||
+                                (taskRequiresInputDownloads &&
+                                    !prefs.getBoolean("allow_input_downloads", false)) ||
+                                queue.isCancellationRequested(task.taskId)
+                        }
+                    } catch (transportFailure: PeeLinkInputTransportException) {
+                        // Input downloads finish before project code or workspace operations.
+                        // The materializer rolls back any partial local writes before this
+                        // transport failure escapes, so it is safe to clear the start journal
+                        // and let normal GitHub/IO retry handling resume the Task.
+                        ledger.clearExecutionStarted(task.idempotencyKey)
+                        ledger.rollbackExecutionAttempt(task.idempotencyKey)
+                        throw transportFailure.original
+                    }
+                    taskExecutionResult.also {
                         // Cache execution output before any artifact or result network transfer.
                         ledger.cacheResult(task.idempotencyKey, it)
                         ledger.clearExecutionStarted(task.idempotencyKey)
@@ -800,40 +850,95 @@ class PeeLinkQueueWorker(
     private fun isSupportedTask(
         task: PeeLinkTask,
         deviceWorkspaceOperationsEnabled: Boolean,
-        devicePythonExecutionEnabled: Boolean
+        devicePythonExecutionEnabled: Boolean,
+        deviceInputDownloadsEnabled: Boolean
     ): Boolean = PeeLinkTaskSecurityPolicy.rejectionReason(
         task,
         deviceWorkspaceOperationsEnabled = deviceWorkspaceOperationsEnabled,
-        devicePythonExecutionEnabled = devicePythonExecutionEnabled
+        devicePythonExecutionEnabled = devicePythonExecutionEnabled,
+        deviceInputDownloadsEnabled = deviceInputDownloadsEnabled
     ) == null
 
     private suspend fun executeTask(
         task: PeeLinkTask,
+        queue: PeeLinkGitHubQueueClient,
         deviceWorkspaceOperationsEnabled: Boolean,
+        deviceInputDownloadsEnabled: Boolean,
         cancellationRequested: () -> Boolean
     ): PeeLinkResult {
-        if (task.operationType == "workspace") {
-            check(deviceWorkspaceOperationsEnabled) { "Remote workspace operations are disabled on this device" }
-            return executeWorkspaceTask(task, cancellationRequested)
-        }
         val started = Instant.now()
-        val executionBudget = PeeLinkExecutionBudget(MAX_TASK_EXECUTION_MILLIS)
-        val logs = JSONArray()
-        val errors = JSONArray()
         val workspace = File(App.instance.filesDir, "pee-workspace")
         if (!workspace.exists()) workspace.mkdirs()
         require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
+        val beforeSnapshot = try {
+            WorkspaceSnapshot.capture(workspace)
+        } catch (_: Exception) {
+            null
+        }
+        if (task.operationType == "workspace" && !deviceWorkspaceOperationsEnabled) {
+            return inputFailureResult(
+                task, started, workspace, beforeSnapshot,
+                "security_policy_rejection",
+                "Remote workspace operations were disabled before input materialization"
+            )
+        }
+        val manifestFiles = PeeLinkInputManifest.parse(task.inputManifest)
+        if (task.operationType == "workspace" && beforeSnapshot == null) {
+            return inputFailureResult(
+                task, started, workspace, beforeSnapshot,
+                "workspace_snapshot_error",
+                "Could not snapshot the workspace before Task operations"
+            )
+        }
+        if (manifestFiles.isNotEmpty() && beforeSnapshot == null) {
+            return inputFailureResult(
+                task, started, workspace, beforeSnapshot,
+                "workspace_snapshot_error",
+                "Could not snapshot the workspace before materializing Task inputs"
+            )
+        }
+        try {
+            if (manifestFiles.isEmpty()) JSONArray()
+            else {
+                check(deviceInputDownloadsEnabled) { "Task input downloads are disabled on this device" }
+                check(task.permissionManifest.opt("allow_input_download") == true) {
+                    "Task input download permission was not explicitly granted"
+                }
+                PeeLinkInputMaterializer.materialize(
+                    workspace = workspace,
+                    taskId = task.taskId,
+                    files = manifestFiles,
+                    download = { path, maxBytes -> queue.downloadInputFile(task.taskId, path, maxBytes) },
+                    cancellationRequested = cancellationRequested
+                )
+            }
+        } catch (error: Exception) {
+            if (error is PeeLinkInputTransportException) throw error
+            return inputFailureResult(
+                task,
+                started,
+                workspace,
+                beforeSnapshot,
+                if (error is PeeLinkInputCancelledException) "cancelled" else "input_materialization_error",
+                error.message ?: "Could not materialize Task inputs"
+            )
+        }
+        if (task.operationType == "workspace") {
+            return executeWorkspaceTask(task, started, workspace, beforeSnapshot!!, cancellationRequested)
+        }
+
+        val executionBudget = PeeLinkExecutionBudget(MAX_TASK_EXECUTION_MILLIS)
+        val logs = JSONArray()
+        val errors = JSONArray()
+        if (beforeSnapshot == null) {
+            errors.put(JSONObject().put("type", "snapshot_warning")
+                .put("message", "Could not snapshot workspace before execution"))
+        }
         var exitCode = 0
         var cancelled = false
 
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
-        }
-        val beforeSnapshot = try {
-            WorkspaceSnapshot.capture(workspace)
-        } catch (error: Exception) {
-            errors.put(JSONObject().put("type", "snapshot_warning").put("message", error.message ?: "Could not snapshot workspace before execution"))
-            null
         }
 
         val bindBudgetMillis = executionBudget.remainingMillis()
@@ -992,35 +1097,11 @@ class PeeLinkQueueWorker(
 
     private fun executeWorkspaceTask(
         task: PeeLinkTask,
+        started: Instant,
+        workspace: File,
+        beforeSnapshot: WorkspaceSnapshot,
         cancellationRequested: () -> Boolean
     ): PeeLinkResult {
-        val started = Instant.now()
-        val workspace = File(App.instance.filesDir, "pee-workspace")
-        if (!workspace.exists()) workspace.mkdirs()
-        require(workspace.isDirectory) { "Could not initialize the app-private PEE workspace directory" }
-        val beforeSnapshot = try {
-            WorkspaceSnapshot.capture(workspace)
-        } catch (error: Exception) {
-            val completed = Instant.now()
-            return PeeLinkResult(
-                taskId = task.taskId,
-                status = PeeLinkStatus.FAILED,
-                startedAt = started,
-                completedAt = completed,
-                executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
-                exitCode = 1,
-                structuredLogs = JSONArray(),
-                errors = JSONArray().put(
-                    JSONObject().put("type", "workspace_snapshot_error")
-                        .put("message", error.message ?: "Could not snapshot workspace before operation")
-                ),
-                testResults = JSONArray(),
-                changedFiles = JSONArray(),
-                artifactManifest = JSONArray(),
-                retryable = false
-            )
-        }
-
         val operationResult = PeeLinkWorkspaceOperationExecutor.execute(
             workspace = workspace,
             steps = task.executionSteps,
@@ -1073,6 +1154,37 @@ class PeeLinkQueueWorker(
      * Network failures propagate so WorkManager retries from the cached execution
      * Result rather than executing the Python source again.
      */
+    private fun inputFailureResult(
+        task: PeeLinkTask,
+        started: Instant,
+        workspace: File,
+        beforeSnapshot: WorkspaceSnapshot?,
+        errorType: String,
+        message: String
+    ): PeeLinkResult {
+        val cancelled = errorType == "cancelled"
+        val afterSnapshot = runCatching { WorkspaceSnapshot.capture(workspace) }.getOrNull()
+        val completed = Instant.now()
+        return PeeLinkResult(
+            taskId = task.taskId,
+            status = if (cancelled) PeeLinkStatus.CANCELLED else PeeLinkStatus.FAILED,
+            startedAt = started,
+            completedAt = completed,
+            executionDurationMs = (completed.toEpochMilli() - started.toEpochMilli()).coerceAtLeast(0),
+            exitCode = if (cancelled) null else 1,
+            structuredLogs = JSONArray(),
+            errors = JSONArray().put(JSONObject()
+                .put("type", errorType)
+                .put("message", message.take(500))),
+            testResults = JSONArray(),
+            changedFiles = if (beforeSnapshot != null && afterSnapshot != null) {
+                afterSnapshot.changesFrom(beforeSnapshot)
+            } else JSONArray(),
+            artifactManifest = JSONArray(),
+            retryable = false
+        )
+    }
+
     private fun uploadTaskArtifacts(
         task: PeeLinkTask,
         queue: PeeLinkGitHubQueueClient,

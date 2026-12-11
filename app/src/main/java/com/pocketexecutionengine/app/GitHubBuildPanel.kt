@@ -74,6 +74,9 @@ fun GitHubBuildPanel(
     var allowRemoteWorkspaceOperations by remember {
         mutableStateOf(bridgePreferences.getBoolean("allow_remote_workspace_operations", false))
     }
+    var allowInputDownloads by remember {
+        mutableStateOf(bridgePreferences.getBoolean("allow_input_downloads", false))
+    }
     var bridgeEnabled by remember {
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
@@ -466,6 +469,22 @@ fun GitHubBuildPanel(
                     }
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(
+                            checked = allowInputDownloads,
+                            onCheckedChange = { enabled ->
+                                allowInputDownloads = enabled
+                                bridgePreferences.edit().putBoolean("allow_input_downloads", enabled).commit()
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow Task input downloads")
+                            Text(
+                                "Off by default. Downloads are limited to files under bridge/v1/inputs/{task_id}/, verified against the Task's size and SHA-256, capped at 10 files / 5 MiB total, and never overwrite existing workspace files.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(
                             checked = allowArtifactUploads,
                             onCheckedChange = { enabled ->
                                 allowArtifactUploads = enabled
@@ -671,6 +690,7 @@ fun GitHubBuildPanel(
                                             allowRemotePython = allowRemotePython,
                                             allowArtifactUploads = allowArtifactUploads,
                                             allowRemoteWorkspaceOperations = allowRemoteWorkspaceOperations,
+                                            allowInputDownloads = allowInputDownloads,
                                             enabled = true
                                         )
                                         bridgeEnabled = true

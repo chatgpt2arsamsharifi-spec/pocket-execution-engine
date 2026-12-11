@@ -44,6 +44,7 @@ interface PeeLinkTaskLedger {
     fun clearCachedResult(idempotencyKey: String) {}
     fun executionAttempts(idempotencyKey: String): Int = 0
     fun recordExecutionAttempt(idempotencyKey: String) {}
+    fun rollbackExecutionAttempt(idempotencyKey: String) {}
     fun retryAt(idempotencyKey: String): Instant? = null
     fun setRetryAt(idempotencyKey: String, instant: Instant) {}
     fun clearRetryAt(idempotencyKey: String) {}
@@ -383,7 +384,8 @@ class PeeLinkGitHubQueueClient(
                 task,
                 clock(),
                 deviceWorkspaceOperationsEnabled = true,
-                devicePythonExecutionEnabled = true
+                devicePythonExecutionEnabled = true,
+                deviceInputDownloadsEnabled = true
             ) == null
         ) {
             "Task no longer satisfies the execution security policy"
@@ -535,6 +537,35 @@ class PeeLinkGitHubQueueClient(
             .put("commit_sha", commit)
     }
 
+    /**
+     * Downloads a Task input from its fixed, Task-scoped repository namespace.
+     * The manifest cannot supply an arbitrary repository path.
+     */
+    fun downloadInputFile(taskId: String, relativePath: String, maxBytes: Int): ByteArray {
+        validateTaskId(taskId)
+        WorkspaceSnapshot.validateRelativePath(relativePath)
+        require(maxBytes in 1..PeeLinkInputManifest.MAX_FILE_BYTES) {
+            "Input download size limit is invalid"
+        }
+        val repositoryPath = "bridge/v1/inputs/$taskId/$relativePath"
+        val file = readFile(repositoryPath)
+            ?: throw IllegalStateException("Task input is missing from the repository: $relativePath")
+        require(file.optLong("size", -1L) == maxBytes.toLong()) {
+            "GitHub input file size does not match the Task manifest"
+        }
+        val encoded = file.optString("content")
+        // GitHub may line-wrap base64 content; allow bounded whitespace overhead.
+        val maxEncodedChars = ((maxBytes.toLong() + 2L) / 3L) * 4L + 64L * 1024L
+        require(encoded.length.toLong() <= maxEncodedChars) {
+            "Encoded Task input exceeds the download limit"
+        }
+        val bytes = Base64Wire.decode(encoded)
+        require(bytes.isNotEmpty() && bytes.size <= maxBytes) {
+            "Task input is empty or exceeds the download limit"
+        }
+        return bytes
+    }
+
     private fun readFile(relativePath: String): JSONObject? {
         val response = transport.execute(
             "GET",
@@ -655,6 +686,15 @@ class SharedPreferencesPeeLinkTaskLedger(
         val next = executionAttempts(idempotencyKey) + 1
         check(preferences.edit().putInt("attempts_" + idempotencyKey, next).commit()) {
             "Could not persist PEE Link execution attempt"
+        }
+    }
+
+    @Synchronized
+    override fun rollbackExecutionAttempt(idempotencyKey: String) {
+        val current = executionAttempts(idempotencyKey)
+        if (current <= 0) return
+        check(preferences.edit().putInt("attempts_" + idempotencyKey, current - 1).commit()) {
+            "Could not roll back PEE Link execution attempt"
         }
     }
 

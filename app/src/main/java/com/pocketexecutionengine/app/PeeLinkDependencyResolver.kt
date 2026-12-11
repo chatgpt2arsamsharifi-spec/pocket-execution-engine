@@ -17,6 +17,61 @@ data class PeeLinkDependencyReport(
 )
 
 object PeeLinkDependencyResolver {
+    /**
+     * Finds every Task that participates in a directed dependency cycle.
+     * Tasks that merely depend on a cycle are not included; their dependency
+     * Result will become terminally failed once a cycle member is reported.
+     */
+    fun findCycles(tasks: Collection<PeeLinkTask>): Set<String> {
+        data class Frame(val taskId: String, var nextDependencyIndex: Int = 0)
+
+        val byId = tasks.associateBy { it.taskId }
+        val state = mutableMapOf<String, Int>() // 0/unseen, 1/visiting, 2/complete
+        val frames = mutableListOf<Frame>()
+        val cycleMembers = linkedSetOf<String>()
+
+        for (rootId in byId.keys.sorted()) {
+            if ((state[rootId] ?: 0) != 0) continue
+            state[rootId] = 1
+            frames += Frame(rootId)
+
+            while (frames.isNotEmpty()) {
+                val frame = frames.last()
+                val dependencies = byId[frame.taskId]?.dependsOn
+                var descended = false
+
+                while (dependencies != null && frame.nextDependencyIndex < dependencies.length()) {
+                    val dependencyId = dependencies.getString(frame.nextDependencyIndex++)
+                    if (dependencyId !in byId) continue
+
+                    when (state[dependencyId] ?: 0) {
+                        0 -> {
+                            state[dependencyId] = 1
+                            frames += Frame(dependencyId)
+                            descended = true
+                            break
+                        }
+                        1 -> {
+                            val cycleStart = frames.indexOfFirst { it.taskId == dependencyId }
+                            if (cycleStart >= 0) {
+                                frames.subList(cycleStart, frames.size)
+                                    .forEach { cycleMembers += it.taskId }
+                            }
+                        }
+                    }
+                }
+
+                if (!descended &&
+                    (dependencies == null || frame.nextDependencyIndex >= dependencies.length())
+                ) {
+                    state[frame.taskId] = 2
+                    frames.removeAt(frames.lastIndex)
+                }
+            }
+        }
+        return cycleMembers
+    }
+
     fun resolve(
         task: PeeLinkTask,
         resultFor: (String) -> PeeLinkResult?

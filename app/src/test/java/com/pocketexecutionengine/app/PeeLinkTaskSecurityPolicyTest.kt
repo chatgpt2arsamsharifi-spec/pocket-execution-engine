@@ -37,12 +37,14 @@ class PeeLinkTaskSecurityPolicyTest {
     private fun rejection(
         task: PeeLinkTask,
         workspaceEnabled: Boolean = false,
-        pythonEnabled: Boolean = true
+        pythonEnabled: Boolean = true,
+        inputDownloadsEnabled: Boolean = false
     ) = PeeLinkTaskSecurityPolicy.rejectionReason(
         task,
         now,
         deviceWorkspaceOperationsEnabled = workspaceEnabled,
-        devicePythonExecutionEnabled = pythonEnabled
+        devicePythonExecutionEnabled = pythonEnabled,
+        deviceInputDownloadsEnabled = inputDownloadsEnabled
     )
 
     private fun workspaceTask(
@@ -177,6 +179,65 @@ class PeeLinkTaskSecurityPolicyTest {
         val permissions = JSONObject().put("allow_workspace_read", "true")
             .put("allow_workspace_write", false)
         assertTrue(rejection(workspaceTask(permissions), workspaceEnabled = true, pythonEnabled = false)!!.contains("boolean"))
+    }
+
+    private fun inputTask(
+        inputPermission: Any? = true,
+        manifest: JSONObject = JSONObject().put("files", JSONArray().put(
+            JSONObject().put("path", "data/input.txt")
+                .put("size_bytes", 4)
+                .put("sha256", "a".repeat(64))
+        ))
+    ): PeeLinkTask {
+        val permissions = JSONObject().put("allow_python_execution", true)
+        if (inputPermission != null) permissions.put("allow_input_download", inputPermission)
+        return task(permissions = permissions).copy(inputManifest = manifest)
+    }
+
+    @Test fun acceptsInputManifestOnlyWithDeviceAndTaskPermission() {
+        assertNull(rejection(
+            inputTask(),
+            pythonEnabled = true,
+            inputDownloadsEnabled = true
+        ))
+    }
+
+    @Test fun rejectsInputManifestWhenDeviceOptInIsOff() {
+        val reason = rejection(inputTask(), pythonEnabled = true, inputDownloadsEnabled = false)
+        assertTrue(reason!!.contains("disabled on this device"))
+    }
+
+    @Test fun rejectsInputManifestWithoutExplicitTaskGrant() {
+        val reason = rejection(
+            inputTask(inputPermission = null),
+            pythonEnabled = true,
+            inputDownloadsEnabled = true
+        )
+        assertTrue(reason!!.contains("permission"))
+    }
+
+    @Test fun rejectsNonBooleanInputDownloadPermission() {
+        val invalid = inputTask(inputPermission = "true")
+        val reason = rejection(
+            invalid,
+            pythonEnabled = true,
+            inputDownloadsEnabled = true
+        )
+        assertTrue(reason!!.contains("boolean"))
+    }
+
+    @Test fun rejectsMalformedInputManifestBeforeClaim() {
+        val malformed = JSONObject().put("files", JSONArray().put(
+            JSONObject().put("path", "../outside.txt")
+                .put("size_bytes", 4)
+                .put("sha256", "a".repeat(64))
+        ))
+        val reason = rejection(
+            inputTask(manifest = malformed),
+            pythonEnabled = true,
+            inputDownloadsEnabled = true
+        )
+        assertTrue(reason!!.contains("Invalid input manifest"))
     }
 
     @Test fun rejectsOversizedWorkspaceWriteContent() {
