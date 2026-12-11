@@ -21,6 +21,10 @@ class PeeLinkGitHubQueueClientTest {
         override fun recordExecutionAttempt(idempotencyKey: String) {
             attempts[idempotencyKey] = executionAttempts(idempotencyKey) + 1
         }
+        val retryTimes = mutableMapOf<String, Instant>()
+        override fun retryAt(idempotencyKey: String) = retryTimes[idempotencyKey]
+        override fun setRetryAt(idempotencyKey: String, instant: Instant) { retryTimes[idempotencyKey] = instant }
+        override fun clearRetryAt(idempotencyKey: String) { retryTimes.remove(idempotencyKey) }
     }
 
     private class FakeTransport(
