@@ -123,6 +123,40 @@ class PeeLinkGitHubQueueClient(
         return commit
     }
 
+    /**
+     * Publishes one explicitly allowlisted workspace output as a binary-safe
+     * GitHub Contents API file. The caller must enforce task-level permission.
+     */
+    fun uploadArtifact(taskId: String, relativePath: String, bytes: ByteArray): JSONObject {
+        require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid artifact Task ID" }
+        WorkspaceSnapshot.validateRelativePath(relativePath)
+        require(bytes.isNotEmpty() && bytes.size <= MAX_ARTIFACT_BYTES) {
+            "Artifact must be between 1 byte and $MAX_ARTIFACT_BYTES bytes"
+        }
+        val path = "bridge/v1/artifacts/$taskId/$relativePath"
+        val existing = readFile(path)
+        val payload = JSONObject()
+            .put("message", "PEE Link: artifact $taskId")
+            .put("content", Base64Wire.encode(bytes))
+            .put("branch", branch)
+        existing?.optString("sha")?.takeIf { it.isNotBlank() && it != "null" }?.let {
+            payload.put("sha", it)
+        }
+        val response = transport.execute("PUT", contentsPath(path), payload.toString())
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Unexpected GitHub artifact upload status: HTTP ${response.statusCode}"
+        }
+        val commit = JSONObject(response.body).optJSONObject("commit")?.optString("sha").orEmpty()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject()
+            .put("path", relativePath)
+            .put("repository_path", path)
+            .put("size_bytes", bytes.size)
+            .put("sha256", digest)
+            .put("commit_sha", commit)
+    }
+
     private fun readFile(relativePath: String): JSONObject? {
         val response = transport.execute(
             "GET",
@@ -178,6 +212,7 @@ class PeeLinkGitHubQueueClient(
 
     companion object {
         const val MAX_TASK_BYTES = 256 * 1024
+        const val MAX_ARTIFACT_BYTES = 512 * 1024
         private const val MAX_ENCODED_TASK_CHARS = MAX_TASK_BYTES * 2
     }
 }
