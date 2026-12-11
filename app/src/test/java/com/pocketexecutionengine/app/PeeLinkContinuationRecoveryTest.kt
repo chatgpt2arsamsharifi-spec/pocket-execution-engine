@@ -36,6 +36,16 @@ class PeeLinkContinuationRecoveryTest {
     }
 
     @Test
+    fun clearsMalformedPendingMarkerWithoutAWorkName() {
+        assertTrue(PeeLinkContinuationRecovery.shouldClear(
+            pending = true,
+            storedWorkName = null,
+            queriedWorkName = "",
+            hasActiveWork = false
+        ))
+    }
+
+    @Test
     fun ignoresAlreadyClearedPendingFlag() {
         assertFalse(PeeLinkContinuationRecovery.shouldClear(
             pending = false,
