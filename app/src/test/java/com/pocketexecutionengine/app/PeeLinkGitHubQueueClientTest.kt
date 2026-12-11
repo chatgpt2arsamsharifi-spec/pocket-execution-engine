@@ -25,6 +25,10 @@ class PeeLinkGitHubQueueClientTest {
         override fun retryAt(idempotencyKey: String) = retryTimes[idempotencyKey]
         override fun setRetryAt(idempotencyKey: String, instant: Instant) { retryTimes[idempotencyKey] = instant }
         override fun clearRetryAt(idempotencyKey: String) { retryTimes.remove(idempotencyKey) }
+        val inProgress = mutableSetOf<String>()
+        override fun isExecutionInProgress(idempotencyKey: String) = idempotencyKey in inProgress
+        override fun markExecutionStarted(idempotencyKey: String) { inProgress.add(idempotencyKey) }
+        override fun clearExecutionStarted(idempotencyKey: String) { inProgress.remove(idempotencyKey) }
     }
 
     private class FakeTransport(
@@ -107,6 +111,17 @@ class PeeLinkGitHubQueueClientTest {
         val client = PeeLinkGitHubQueueClient("owner/project", "main", { "token" }, transport, FakeLedger(), { now })
         assertThrows(IllegalArgumentException::class.java) { client.isCancellationRequested("task-00000001") }
     }
+    @Test
+    fun persistsExecutionJournalUntilOutcomeIsDurablyCached() {
+        val ledger = FakeLedger()
+        ledger.markExecutionStarted("idem-00000001")
+        assertTrue(ledger.isExecutionInProgress("idem-00000001"))
+        ledger.cacheResult("idem-00000001", result())
+        ledger.clearExecutionStarted("idem-00000001")
+        assertFalse(ledger.isExecutionInProgress("idem-00000001"))
+        assertEquals(PeeLinkStatus.COMPLETED, ledger.cachedResult("idem-00000001")?.status)
+    }
+
     @Test
     fun listsAndValidatesInboxTasks() {
         val expected = task()
