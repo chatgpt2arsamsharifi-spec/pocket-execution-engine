@@ -1148,4 +1148,64 @@ class PeeLinkGitHubQueueClientTest {
     }
 
 
+    @Test
+    fun downloadsBinaryInputOnlyFromTaskScopedRepositoryPath() {
+        val bytes = byteArrayOf(0, 1, 2, 10, 13, -1)
+        val transport = FakeTransport { method, path, _ ->
+            assertEquals("GET", method)
+            assertEquals(
+                "/repos/owner/project/contents/bridge/v1/inputs/task-00000001/assets/raw.bin?ref=main",
+                path
+            )
+            GitHubHttpResponse(200, JSONObject()
+                .put("encoding", "base64")
+                .put("content", Base64Wire.encode(bytes))
+                .toString())
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertArrayEquals(bytes, client.downloadInputFile("task-00000001", "assets/raw.bin", 64))
+    }
+
+    @Test
+    fun rejectsUnsafeInputPathBeforeNetworkRequest() {
+        val transport = FakeTransport { _, _, _ ->
+            fail("Unsafe input path must not reach GitHub")
+            GitHubHttpResponse(500, "unexpected")
+        }
+        val client = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, transport, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            client.downloadInputFile("task-00000001", "../outside.bin", 64)
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun rejectsMissingAndOversizedInputFiles() {
+        val missing = FakeTransport { _, _, _ -> GitHubHttpResponse(404, "not found") }
+        val missingClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, missing, FakeLedger(), { now }
+        )
+        assertThrows(IllegalStateException::class.java) {
+            missingClient.downloadInputFile("task-00000001", "data/input.bin", 64)
+        }
+
+        val tooLargeBytes = ByteArray(65) { 1 }
+        val oversized = FakeTransport { _, _, _ ->
+            GitHubHttpResponse(200, JSONObject()
+                .put("encoding", "base64")
+                .put("content", Base64Wire.encode(tooLargeBytes))
+                .toString())
+        }
+        val oversizedClient = PeeLinkGitHubQueueClient(
+            "owner/project", "main", { "token" }, oversized, FakeLedger(), { now }
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            oversizedClient.downloadInputFile("task-00000001", "data/input.bin", 64)
+        }
+    }
+
 }
