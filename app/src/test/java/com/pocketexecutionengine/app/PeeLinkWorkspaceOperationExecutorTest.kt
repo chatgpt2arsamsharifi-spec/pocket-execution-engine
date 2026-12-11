@@ -219,6 +219,25 @@ class PeeLinkWorkspaceOperationExecutorTest {
         assertEquals(1, result.structuredLogs.length())
     }
 
+    @Test fun enforcesWorkspaceOperationDeadlineBeforeStartingSideEffects() {
+        val root = temporary.newFolder("workspace")
+        val result = PeeLinkWorkspaceOperationExecutor.execute(
+            root,
+            JSONArray().put(
+                step("write_file", "must-not-exist.txt", JSONObject()
+                    .put("content", "blocked").put("overwrite", false))
+            ),
+            permissions(read = false, write = true),
+            timeBudgetMillis = 0L
+        )
+
+        assertTrue(result.timedOut)
+        assertFalse(result.cancelled)
+        assertEquals(PeeLinkWorkspaceOperationExecutor.TASK_TIMEOUT_EXIT_CODE, result.exitCode)
+        assertEquals("task_timeout", result.errors.getJSONObject(0).getString("type"))
+        assertFalse(File(root, "must-not-exist.txt").exists())
+    }
+
     @Test fun checksCancellationBetweenOperations() {
         val root = temporary.newFolder("workspace")
         File(root, "a.txt").writeText("a")
