@@ -378,6 +378,13 @@ class PeeLinkQueueWorker(
             val stderr = response.optString("stderr")
             if (stdout.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stdout").put("text", stdout.take(MAX_LOG_CHARS)))
             if (stderr.isNotBlank()) logs.put(JSONObject().put("step", index).put("stream", "stderr").put("text", stderr.take(MAX_LOG_CHARS)))
+            if (response.optBoolean("output_truncated", false)) {
+                errors.put(
+                    JSONObject().put("type", "output_truncated")
+                        .put("step", index)
+                        .put("message", "Captured task output exceeded the 64 KiB per-stream limit and was truncated")
+                )
+            }
             if (cancellationRequested()) {
                 cancelled = true
                 errors.put(JSONObject().put("type", "cancelled").put("message", "Owner requested Task cancellation"))
