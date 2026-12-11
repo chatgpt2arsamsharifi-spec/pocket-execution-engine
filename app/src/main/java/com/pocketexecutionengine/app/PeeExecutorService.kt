@@ -1,0 +1,108 @@
+package com.pocketexecutionengine.app
+
+import android.app.Service
+import android.content.Intent
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Runs embedded Python in a secondary app process so the caller can terminate
+ * the executor process if a step stops responding.
+ *
+ * This is process separation, not an isolated UID or a security sandbox.
+ */
+class PeeExecutorService : Service() {
+    private lateinit var executorThread: HandlerThread
+    private lateinit var messenger: Messenger
+
+    override fun onCreate() {
+        super.onCreate()
+        executorThread = HandlerThread("PEE-Python-Executor").apply { start() }
+        messenger = Messenger(Handler(executorThread.looper) { message ->
+            handleMessage(message)
+        })
+    }
+
+    private fun handleMessage(message: Message): Boolean {
+        if (message.what != MSG_EXECUTE) return false
+        val reply = message.replyTo ?: return true
+
+        try {
+            reply.send(Message.obtain(null, MSG_STARTED).apply {
+                arg1 = Process.myPid()
+            })
+        } catch (_: Exception) {
+            return true
+        }
+
+        val source = message.data.getString(KEY_SOURCE).orEmpty()
+        val timeoutSeconds = message.data.getInt(KEY_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS)
+        val response = try {
+            require(source.isNotBlank()) { "Python source is empty" }
+            require(source.toByteArray(Charsets.UTF_8).size <= MAX_SOURCE_BYTES) {
+                "Python source exceeds the 128 KiB limit"
+            }
+            require(timeoutSeconds in 1..MAX_TIMEOUT_SECONDS) {
+                "Python timeout is outside the supported range"
+            }
+
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(applicationContext))
+            }
+            val workspace = File(applicationContext.filesDir, "pee-workspace")
+            Python.getInstance().getModule("pee_runtime")
+                .callAttr("configure_workspace", workspace.absolutePath)
+            Python.getInstance().getModule("pee_runtime")
+                .callAttr("run_task", source, timeoutSeconds).toString()
+        } catch (error: Exception) {
+            JSONObject()
+                .put("exit_code", 1)
+                .put("stdout", "")
+                .put("stderr", "")
+                .put("output_truncated", false)
+                .put(
+                    "error",
+                    JSONObject()
+                        .put("type", error::class.java.simpleName)
+                        .put("message", (error.message ?: "Python executor failed").take(2000))
+                )
+                .toString()
+        }
+
+        try {
+            reply.send(Message.obtain(null, MSG_RESULT).apply {
+                data = android.os.Bundle().apply { putString(KEY_RESULT, response) }
+            })
+        } catch (_: Exception) {
+            // The caller may have timed out and terminated or unbound from us.
+        }
+        return true
+    }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    override fun onDestroy() {
+        executorThread.quitSafely()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val MSG_EXECUTE = 1
+        const val MSG_STARTED = 2
+        const val MSG_RESULT = 3
+        const val KEY_SOURCE = "source"
+        const val KEY_TIMEOUT_SECONDS = "timeout_seconds"
+        const val KEY_RESULT = "result"
+        const val DEFAULT_TIMEOUT_SECONDS = 120
+        const val MAX_TIMEOUT_SECONDS = 300
+        const val MAX_SOURCE_BYTES = 128 * 1024
+    }
+}

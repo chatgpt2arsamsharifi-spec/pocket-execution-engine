@@ -1,0 +1,161 @@
+package com.pocketexecutionengine.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
+import android.os.RemoteException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Messenger client for the secondary-process Chaquopy executor. */
+object PeeExecutorClient {
+    suspend fun execute(
+        context: Context,
+        source: String,
+        timeoutSeconds: Int = PeeExecutorService.DEFAULT_TIMEOUT_SECONDS
+    ): String {
+        require(source.isNotBlank()) { "Python source is empty" }
+        require(source.toByteArray(Charsets.UTF_8).size <= PeeExecutorService.MAX_SOURCE_BYTES) {
+            "Python source exceeds the 128 KiB limit"
+        }
+        require(timeoutSeconds in 1..PeeExecutorService.MAX_TIMEOUT_SECONDS) {
+            "Python timeout is outside the supported range"
+        }
+
+        val timeoutMillis = timeoutSeconds * 1_000L + TERMINATION_GRACE_MILLIS
+        val response = withTimeoutOrNull(timeoutMillis) {
+            suspendCancellableCoroutine<String> { continuation ->
+                val appContext = context.applicationContext
+                val remotePid = AtomicInteger(-1)
+                val bound = AtomicBoolean(false)
+                val unbound = AtomicBoolean(false)
+
+                lateinit var connection: ServiceConnection
+                fun unbind() {
+                    if (bound.get() && unbound.compareAndSet(false, true)) {
+                        runCatching { appContext.unbindService(connection) }
+                    }
+                }
+
+                val replyMessenger = Messenger(
+                    Handler(Looper.getMainLooper()) { message ->
+                        when (message.what) {
+                            PeeExecutorService.MSG_STARTED -> {
+                                remotePid.set(message.arg1)
+                                true
+                            }
+                            PeeExecutorService.MSG_RESULT -> {
+                                val result = message.data.getString(PeeExecutorService.KEY_RESULT)
+                                    ?: errorEnvelope("Executor returned an empty response")
+                                if (continuation.isActive) continuation.resume(result)
+                                unbind()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                )
+
+                connection = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
+                        if (binder == null) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(
+                                    IllegalStateException("Python executor service returned no binder")
+                                )
+                            }
+                            unbind()
+                            return
+                        }
+                        try {
+                            val request = Message.obtain(null, PeeExecutorService.MSG_EXECUTE).apply {
+                                data = Bundle().apply {
+                                    putString(PeeExecutorService.KEY_SOURCE, source)
+                                    putInt(PeeExecutorService.KEY_TIMEOUT_SECONDS, timeoutSeconds)
+                                }
+                                replyTo = replyMessenger
+                            }
+                            Messenger(binder).send(request)
+                        } catch (error: RemoteException) {
+                            if (continuation.isActive) continuation.resumeWithException(error)
+                            unbind()
+                        }
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName?) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Python executor process disconnected")
+                            )
+                        }
+                        unbind()
+                    }
+                }
+
+                continuation.invokeOnCancellation {
+                    val pid = remotePid.get()
+                    if (pid > 0) {
+                        // Same app UID: terminate only the dedicated executor process.
+                        Process.killProcess(pid)
+                    }
+                    unbind()
+                }
+
+                bound.set(true)
+                try {
+                    val accepted = appContext.bindService(
+                        Intent(appContext, PeeExecutorService::class.java),
+                        connection,
+                        Context.BIND_AUTO_CREATE
+                    )
+                    if (!accepted) {
+                        bound.set(false)
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Could not bind to Python executor service")
+                            )
+                        }
+                    }
+                } catch (error: Exception) {
+                    bound.set(false)
+                    if (continuation.isActive) continuation.resumeWithException(error)
+                }
+            }
+        }
+
+        return response ?: JSONObject()
+            .put("exit_code", 1)
+            .put("stdout", "")
+            .put("stderr", "")
+            .put("output_truncated", false)
+            .put(
+                "error",
+                JSONObject()
+                    .put("type", "TimeoutError")
+                    .put("message", "Executor process did not return before the hard caller deadline")
+            )
+            .toString()
+    }
+
+    private fun errorEnvelope(message: String): String = JSONObject()
+        .put("exit_code", 1)
+        .put("stdout", "")
+        .put("stderr", "")
+        .put("output_truncated", false)
+        .put("error", JSONObject().put("type", "ExecutorError").put("message", message))
+        .toString()
+
+    private const val TERMINATION_GRACE_MILLIS = 5_000L
+}

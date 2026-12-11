@@ -11,8 +11,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -335,7 +333,7 @@ class PeeLinkQueueWorker(
     private fun isSupportedTask(task: PeeLinkTask): Boolean =
         PeeLinkTaskSecurityPolicy.rejectionReason(task) == null
 
-    private fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
+    private suspend fun executeTask(task: PeeLinkTask, cancellationRequested: () -> Boolean): PeeLinkResult {
         val started = Instant.now()
         val logs = JSONArray()
         val errors = JSONArray()
@@ -346,10 +344,6 @@ class PeeLinkQueueWorker(
         require(task.executionSteps.length() in 1..MAX_STEPS) {
             "run_python task must contain between 1 and $MAX_STEPS execution steps"
         }
-        if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
-        val python = Python.getInstance()
-        python.getModule("pee_runtime").callAttr("configure_workspace", workspace.absolutePath)
-
         val beforeSnapshot = try {
             WorkspaceSnapshot.capture(workspace)
         } catch (error: Exception) {
@@ -372,7 +366,7 @@ class PeeLinkQueueWorker(
                 "Python source is empty or exceeds the 128 KiB task limit"
             }
             val response = JSONObject(
-                python.getModule("pee_runtime").callAttr("run_task", source, MAX_STEP_TIMEOUT_SECONDS).toString()
+                PeeExecutorClient.execute(applicationContext, source, MAX_STEP_TIMEOUT_SECONDS)
             )
             val stdout = response.optString("stdout")
             val stderr = response.optString("stderr")
