@@ -79,6 +79,19 @@ object PeeLinkDependencyResolver {
         return cyclic
     }
 
+    fun blockedByCycle(
+        report: PeeLinkDependencyReport,
+        cycleDependencies: List<String>
+    ): PeeLinkDependencyReport {
+        val dependencies = cycleDependencies.distinct().sorted()
+        require(dependencies.isNotEmpty()) { "A dependency cycle must identify at least one prerequisite" }
+        return report.copy(
+            state = PeeLinkDependencyState.BLOCKED,
+            blockedBy = dependencies,
+            blockedReason = "dependency_cycle"
+        )
+    }
+
     fun resolve(
         task: PeeLinkTask,
         resultFor: (String) -> PeeLinkResult?
