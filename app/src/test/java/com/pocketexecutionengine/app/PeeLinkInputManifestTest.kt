@@ -57,6 +57,22 @@ class PeeLinkInputManifestTest {
         }
     }
 
+    @Test fun rejectsManifestWhoseAggregateSizeExceedsFiveMiB() {
+        val files = JSONArray()
+        repeat(6) { index ->
+            files.put(JSONObject()
+                .put("path", "payload-$index.bin")
+                .put("size_bytes", PeeLinkInputManifest.MAX_FILE_BYTES)
+                .put("sha256", "a".repeat(64)))
+        }
+        try {
+            PeeLinkInputManifest.parse(JSONObject().put("files", files))
+            fail("Expected aggregate size rejection")
+        } catch (expected: IllegalArgumentException) {
+            assertTrue(expected.message.orEmpty().contains("total"))
+        }
+    }
+
     @Test fun rejectsNonArrayFilesField() {
         try {
             PeeLinkInputManifest.parse(JSONObject().put("files", "input.txt"))
