@@ -95,6 +95,14 @@ data class PeeLinkTaskGraphSnapshot(
 object PeeLinkTaskGraphProjection {
     const val MAX_NODES = 200
 
+    private fun displayRank(state: PeeLinkGraphState): Int = when (state) {
+        PeeLinkGraphState.CYCLIC -> 0
+        PeeLinkGraphState.BLOCKED -> 1
+        PeeLinkGraphState.WAITING -> 2
+        PeeLinkGraphState.SCHEDULED -> 3
+        PeeLinkGraphState.READY -> 4
+    }
+
     fun create(
         tasks: Collection<PeeLinkTask>,
         dependencyReports: Map<String, PeeLinkDependencyReport>,
@@ -122,7 +130,7 @@ object PeeLinkTaskGraphProjection {
                 state = state
             )
         }.sortedWith(
-            compareBy<PeeLinkTaskGraphNode> { it.state.ordinal }
+            compareBy<PeeLinkTaskGraphNode> { displayRank(it.state) }
                 .thenByDescending { it.effectivePriority }
                 .thenBy { it.taskId }
         )
