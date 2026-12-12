@@ -70,6 +70,22 @@ class PeeLinkCrossDeviceClaimIntelligenceTest {
         assertTrue(assessed.markProcessed)
     }
 
+    @Test fun terminalResultCanReconcileWhenClaimMarkerIsUnavailable() {
+        val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(
+            null, result(PeeLinkStatus.COMPLETED), now, local
+        )
+        assertEquals(PeeLinkCrossDeviceState.REMOTE_RESULT_TERMINAL, assessed.state)
+        assertTrue(assessed.markProcessed)
+    }
+
+    @Test fun terminalResultTakesPrecedenceOverClaimClockSkew() {
+        val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(
+            claim(at = now.plusSeconds(60)), result(PeeLinkStatus.COMPLETED), now, local
+        )
+        assertEquals(PeeLinkCrossDeviceState.REMOTE_RESULT_TERMINAL, assessed.state)
+        assertTrue(assessed.markProcessed)
+    }
+
     @Test fun retryableAndApprovalResultsRemainUnresolved() {
         val retry = PeeLinkCrossDeviceClaimIntelligence.assess(
             claim(), result(PeeLinkStatus.FAILED, retryable = true), now, local
