@@ -86,6 +86,7 @@ fun GitHubBuildPanel(
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
+    var recoveryReviews by remember { mutableStateOf<List<PeeLinkRecoveryReview>>(emptyList()) }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
     var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
     var graphSearchQuery by remember { mutableStateOf("") }
@@ -100,9 +101,11 @@ fun GitHubBuildPanel(
     LaunchedEffect(context) {
         val activityStore = PeeLinkQueueActivityStore(context)
         val graphStore = PeeLinkTaskGraphStore(context)
+        val recoveryReviewStore = PeeLinkRecoveryReviewStore(context)
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
             taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
+            recoveryReviews = withContext(Dispatchers.IO) { recoveryReviewStore.read() }
             dashboardClock = Instant.now()
             if (selectedGraphTaskId != null &&
                 taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
@@ -734,7 +737,31 @@ fun GitHubBuildPanel(
                                         "Next step: ${advice.nextStep}",
                                         style = MaterialTheme.typography.bodySmall
                                     )
-                                    OutlinedButton(
+                                    val reviewed = PeeLinkRecoveryReviewLedger.isReviewed(
+                                        recoveryReviews,
+                                        advice.taskId,
+                                        advice.kind
+                                    )
+                                    if (reviewed) {
+                                        val reviewedAt = recoveryReviews.first {
+                                            it.taskId == advice.taskId && it.kind == advice.kind
+                                        }.reviewedAt
+                                        Text(
+                                            "Reviewed locally · $reviewedAt",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                recoveryReviews = PeeLinkRecoveryReviewStore(context)
+                                                    .markReviewed(advice.taskId, advice.kind)
+                                            }
+                                        ) {
+                                            Text(if (reviewed) "Update review" else "Mark reviewed")
+                                        }
+                                        OutlinedButton(
                                         onClick = {
                                             selectedGraphTaskId = advice.taskId.takeIf { id ->
                                                 taskGraph?.nodes?.any { it.taskId == id } == true
@@ -743,7 +770,8 @@ fun GitHubBuildPanel(
                                             fetchedResult = null
                                             artifactDownloadStatus = ""
                                         }
-                                    ) { Text("Inspect Task") }
+                                        ) { Text("Inspect Task") }
+                                    }
                                 }
                             }
                         }
