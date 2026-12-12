@@ -28,7 +28,7 @@ data class PeeLinkRecoveryAdvice(
 /** Deterministic, read-only recovery guidance. */
 object PeeLinkRecoveryAdvisor {
     private const val MAX_RECOMMENDATIONS = 100
-    private val staleAfter = Duration.ofMinutes(12)
+    private val staleAfter = PeeLinkTaskHealthInspector.DEFAULT_STALE_AFTER
 
     fun analyze(
         graph: PeeLinkTaskGraphSnapshot?,
@@ -87,7 +87,7 @@ object PeeLinkRecoveryAdvisor {
                 ))
                 "claimed", "remote_claimed" -> if (ageSeconds >= staleAfter.seconds) add(PeeLinkRecoveryAdvice(
                     event.taskId, PeeLinkRecoveryKind.STALE_CLAIM,
-                    "The claim has had no newer local lifecycle event for at least 12 minutes.",
+                    "The claim has had no newer local lifecycle event for at least ${staleAfter.toMinutes()} minutes.",
                     "Inspect the claim marker, device owner, network, and queue worker state. Do not delete or steal a claim until ownership is confirmed."
                 ))
                 "running" -> if (ageSeconds >= staleAfter.seconds) add(PeeLinkRecoveryAdvice(
