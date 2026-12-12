@@ -3,6 +3,7 @@ package com.pocketexecutionengine.app
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -17,6 +18,43 @@ data class PeeLinkRerunApprovalInspection(
     val state: PeeLinkRerunApprovalRemoteState,
     val markerSha: String? = null
 )
+
+/**
+ * Bounded, read-only automatic reconciliation policy for ambiguous owner actions.
+ * It never submits approvals or changes Task execution state.
+ */
+object PeeLinkRecoveryReconciliationEngine {
+    const val MAX_ACTIONS_PER_CYCLE = 3
+    val MIN_ATTEMPT_INTERVAL: Duration = Duration.ofMinutes(15)
+
+    fun selectCandidates(
+        entries: List<PeeLinkRecoveryActionQueueEntry>,
+        now: Instant,
+        limit: Int = MAX_ACTIONS_PER_CYCLE
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        require(limit in 1..MAX_ACTIONS_PER_CYCLE)
+        return entries.asSequence()
+            .filter { it.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN }
+            .filter { entry ->
+                val lastAttempt = entry.lastReconciliationAttemptAt
+                lastAttempt == null || (
+                    !lastAttempt.isAfter(now) &&
+                        !lastAttempt.plus(MIN_ATTEMPT_INTERVAL).isAfter(now)
+                    )
+            }
+            .sortedWith(
+                compareBy<PeeLinkRecoveryActionQueueEntry> { it.lastReconciliationAttemptAt != null }
+                    .thenBy { it.lastReconciliationAttemptAt ?: it.createdAt }
+            )
+            .take(limit)
+            .toList()
+    }
+
+    fun errorCode(error: Exception): String = when (error) {
+        is GitHubApiException -> "github_http_${error.statusCode}"
+        else -> error::class.java.simpleName.ifBlank { "reconciliation_error" }.take(80)
+    }
+}
 
 enum class PeeLinkRecoveryQueuedAction {
     APPROVE_ONE_TIME_RERUN
@@ -49,7 +87,10 @@ data class PeeLinkRecoveryActionQueueEntry(
     val detail: String? = null,
     val verifiedAt: Instant? = null,
     val remoteMarkerSha: String? = null,
-    val remoteState: PeeLinkRerunApprovalRemoteState? = null
+    val remoteState: PeeLinkRerunApprovalRemoteState? = null,
+    val lastReconciliationAttemptAt: Instant? = null,
+    val reconciliationAttemptCount: Int = 0,
+    val lastReconciliationError: String? = null
 )
 
 /** Pure, bounded local queue ledger. It never performs remote actions itself. */
@@ -144,7 +185,33 @@ object PeeLinkRecoveryActionQueueLedger {
                 detail = detail,
                 verifiedAt = now,
                 remoteMarkerSha = inspection.markerSha,
-                remoteState = inspection.state
+                remoteState = inspection.state,
+                lastReconciliationAttemptAt = now,
+                reconciliationAttemptCount = it.reconciliationAttemptCount + 1,
+                lastReconciliationError = null
+            ) else it
+        }.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES)
+    }
+
+    fun recordReconciliationAttempt(
+        current: List<PeeLinkRecoveryActionQueueEntry>,
+        actionId: String,
+        now: Instant,
+        errorCode: String
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        require(actionIdPattern.matches(actionId)) { "Invalid action ID" }
+        require(errorCode.isNotBlank()) { "Reconciliation error code is required" }
+        val entry = current.firstOrNull { it.actionId == actionId }
+            ?: throw IllegalArgumentException("Recovery action was not found")
+        require(entry.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
+            "Only actions needing reconciliation can record an attempt"
+        }
+        return current.map {
+            if (it.actionId == actionId) it.copy(
+                updatedAt = now,
+                lastReconciliationAttemptAt = now,
+                reconciliationAttemptCount = it.reconciliationAttemptCount + 1,
+                lastReconciliationError = errorCode.take(80)
             ) else it
         }.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES)
     }
@@ -206,7 +273,12 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
                         verifiedAt = item.optString("verified_at").takeIf { it.isNotBlank() && it != "null" }?.let { Instant.parse(it) },
                         remoteMarkerSha = item.optString("remote_marker_sha").takeIf { it.isNotBlank() && it != "null" },
                         remoteState = item.optString("remote_state").takeIf { it.isNotBlank() && it != "null" }
-                            ?.let(PeeLinkRerunApprovalRemoteState::valueOf)
+                            ?.let(PeeLinkRerunApprovalRemoteState::valueOf),
+                        lastReconciliationAttemptAt = item.optString("last_reconciliation_attempt_at")
+                            .takeIf { it.isNotBlank() && it != "null" }?.let { Instant.parse(it) },
+                        reconciliationAttemptCount = item.optInt("reconciliation_attempt_count", 0).coerceAtLeast(0),
+                        lastReconciliationError = item.optString("last_reconciliation_error")
+                            .takeIf { it.isNotBlank() && it != "null" }?.take(80)
                     )
                 }.getOrNull()
             }.distinctBy { it.actionId }
@@ -241,6 +313,19 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
     }
 
     @Synchronized
+    fun recordReconciliationAttempt(
+        actionId: String,
+        now: Instant = Instant.now(),
+        errorCode: String
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        val updated = PeeLinkRecoveryActionQueueLedger.recordReconciliationAttempt(
+            read(), actionId, now, errorCode
+        )
+        persist(updated)
+        return updated
+    }
+
+    @Synchronized
     fun reconcile(
         actionId: String,
         inspection: PeeLinkRerunApprovalInspection,
@@ -266,6 +351,9 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
                         .put("verified_at", entry.verifiedAt?.toString())
                         .put("remote_marker_sha", entry.remoteMarkerSha)
                         .put("remote_state", entry.remoteState?.name)
+                        .put("last_reconciliation_attempt_at", entry.lastReconciliationAttemptAt?.toString())
+                        .put("reconciliation_attempt_count", entry.reconciliationAttemptCount)
+                        .put("last_reconciliation_error", entry.lastReconciliationError)
                 )
             }
         }

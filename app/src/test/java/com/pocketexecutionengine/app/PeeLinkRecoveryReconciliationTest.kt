@@ -156,6 +156,58 @@ class PeeLinkRecoveryReconciliationTest {
     }
 
     @Test
+    fun automaticEngineSelectsOnlyUnknownActionsAndHonorsCooldown() {
+        val pending = PeeLinkRecoveryActionQueueLedger.enqueue(
+            emptyList(), taskId, PeeLinkRecoveryQueuedAction.APPROVE_ONE_TIME_RERUN,
+            now, "33333333-3333-4333-8333-333333333333"
+        )
+        val unknown = PeeLinkRecoveryActionQueueLedger.transition(
+            pending, "33333333-3333-4333-8333-333333333333",
+            PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN, now.plusSeconds(1)
+        )
+        val firstPass = PeeLinkRecoveryReconciliationEngine.selectCandidates(unknown, now.plusSeconds(2))
+        assertEquals(1, firstPass.size)
+        val attempted = PeeLinkRecoveryActionQueueLedger.recordReconciliationAttempt(
+            unknown, firstPass.single().actionId, now.plusSeconds(2), "github_http_503"
+        )
+        assertTrue(PeeLinkRecoveryReconciliationEngine.selectCandidates(
+            attempted, now.plusSeconds(2 + 14 * 60)
+        ).isEmpty())
+        assertEquals(1, PeeLinkRecoveryReconciliationEngine.selectCandidates(
+            attempted, now.plusSeconds(2 + 15 * 60)
+        ).size)
+        val approved = attempted.map {
+            it.copy(status = PeeLinkRecoveryActionStatus.APPROVED)
+        }
+        assertTrue(PeeLinkRecoveryReconciliationEngine.selectCandidates(approved, now.plusSeconds(3600)).isEmpty())
+    }
+
+    @Test
+    fun reconciliationAttemptLedgerIsBoundedToUnknownActionsAndTracksSafeErrorCode() {
+        val pending = PeeLinkRecoveryActionQueueLedger.enqueue(
+            emptyList(), taskId, PeeLinkRecoveryQueuedAction.APPROVE_ONE_TIME_RERUN,
+            now, "44444444-4444-4444-8444-444444444444"
+        )
+        val unknown = PeeLinkRecoveryActionQueueLedger.transition(
+            pending, "44444444-4444-4444-8444-444444444444",
+            PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN, now.plusSeconds(1)
+        )
+        val attempted = PeeLinkRecoveryActionQueueLedger.recordReconciliationAttempt(
+            unknown, "44444444-4444-4444-8444-444444444444",
+            now.plusSeconds(2), "github_http_503"
+        ).single()
+        assertEquals(1, attempted.reconciliationAttemptCount)
+        assertEquals(now.plusSeconds(2), attempted.lastReconciliationAttemptAt)
+        assertEquals("github_http_503", attempted.lastReconciliationError)
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkRecoveryActionQueueLedger.recordReconciliationAttempt(
+                listOf(attempted.copy(status = PeeLinkRecoveryActionStatus.APPROVED)),
+                attempted.actionId, now.plusSeconds(3), "failure"
+            )
+        }
+    }
+
+    @Test
     fun verifiedAbsenceBecomesNotSubmittedAndCanBeFiltered() {
         val pending = PeeLinkRecoveryActionQueueLedger.enqueue(
             emptyList(), taskId, PeeLinkRecoveryQueuedAction.APPROVE_ONE_TIME_RERUN,

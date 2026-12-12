@@ -310,10 +310,7 @@ class PeeLinkQueueWorker(
         PeeLinkQueueScheduler.reconcileContinuation(applicationContext)
         PeeLinkQueueScheduler.reconcileScheduledWake(applicationContext)
         val prefs = applicationContext.getSharedPreferences(PeeLinkQueueScheduler.PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("enabled", false) ||
-            !(prefs.getBoolean("allow_remote_python", false) ||
-                prefs.getBoolean("allow_remote_workspace_operations", false))
-        ) {
+        if (!prefs.getBoolean("enabled", false)) {
             return@withContext ListenableWorker.Result.success()
         }
 
@@ -345,10 +342,49 @@ class PeeLinkQueueWorker(
                     activity.record(taskId, "invalid_task", "Skipped malformed or expired inbox Task")
                 }
             )
-            val now = Instant.now()
+            // Reconcile uncertain owner actions before considering new work. This path is
+            // read-only and remains available even when remote execution opt-ins are off.
+            val recoveryStore = PeeLinkRecoveryActionQueueStore(applicationContext)
+            val reconciliationNow = Instant.now()
+            val reconciliationCandidates = PeeLinkRecoveryReconciliationEngine.selectCandidates(
+                recoveryStore.read(),
+                reconciliationNow
+            )
+            for (action in reconciliationCandidates) {
+                if (isStopped || !prefs.getBoolean("enabled", false)) break
+                try {
+                    val inspection = queue.inspectRerunApproval(action.taskId, action.actionId)
+                    recoveryStore.reconcile(action.actionId, inspection, Instant.now())
+                    val detail = when (inspection.state) {
+                        PeeLinkRerunApprovalRemoteState.PENDING -> "Approval marker verified automatically"
+                        PeeLinkRerunApprovalRemoteState.CONSUMED -> "Consumed approval marker verified automatically"
+                        PeeLinkRerunApprovalRemoteState.NOT_FOUND -> "No approval marker found; action verified not submitted"
+                        PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED -> "Only an older consumed approval exists; this action was not submitted"
+                    }
+                    activity.record(action.taskId, "recovery_reconciled", detail)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    recoveryStore.recordReconciliationAttempt(
+                        action.actionId,
+                        Instant.now(),
+                        PeeLinkRecoveryReconciliationEngine.errorCode(error)
+                    )
+                    activity.record(
+                        action.taskId,
+                        "reconciliation_wait",
+                        "Automatic read-only reconciliation inconclusive: " +
+                            PeeLinkRecoveryReconciliationEngine.errorCode(error)
+                    )
+                }
+            }
+
             val allowRemoteWorkspaceOperations = prefs.getBoolean("allow_remote_workspace_operations", false)
             val allowRemotePython = prefs.getBoolean("allow_remote_python", false)
             val allowInputDownloads = prefs.getBoolean("allow_input_downloads", false)
+            if (!allowRemoteWorkspaceOperations && !allowRemotePython) {
+                return@withContext ListenableWorker.Result.success()
+            }
             val inboxTasks = queue.listInboxTasks()
             val permissionWaitTaskIds = inboxTasks.filter { task ->
                 (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
