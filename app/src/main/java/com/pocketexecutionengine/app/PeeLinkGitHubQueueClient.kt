@@ -532,7 +532,6 @@ class PeeLinkGitHubQueueClient(
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
     }
 
-    /** Reads one published Result, returning null until the Task has a Result file. */
     /** Publishes a bounded heartbeat for this opaque device ID. */
     fun publishDeviceHeartbeat(heartbeat: PeeLinkDeviceHeartbeat): String {
         val path = "bridge/v1/devices/${heartbeat.deviceId}.json"
@@ -558,6 +557,7 @@ class PeeLinkGitHubQueueClient(
         return PeeLinkDeviceHeartbeat.fromJson(JSONObject(decodeContent(file)), deviceId)
     }
 
+    /** Reads one published Result, returning null until the Task has a Result file. */
     fun readResult(taskId: String): PeeLinkResult? {
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
         val file = readFile("bridge/v1/results/$taskId.json") ?: return null
