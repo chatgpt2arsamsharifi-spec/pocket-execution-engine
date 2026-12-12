@@ -91,7 +91,7 @@ class PeeLinkQueueActivityStore(context: Context) {
         private const val MAX_DETAIL_CHARS = 240
         internal val ALLOWED_STATUSES = setOf(
             "queued", "claimed", "running", "retry_wait", "completed", "failed",
-            "cancelled", "needs_approval", "worker_error", "dependency_wait", "scheduled_wait", "invalid_task", "remote_claimed", "stale_claim_review"
+            "cancelled", "needs_approval", "worker_error", "dependency_wait", "scheduled_wait", "invalid_task", "remote_claimed", "stale_claim_review", "permission_wait"
         )
     }
 }

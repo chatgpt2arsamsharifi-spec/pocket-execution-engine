@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Duration
+import java.time.Instant
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +83,9 @@ fun GitHubBuildPanel(
         mutableStateOf(bridgePreferences.getBoolean("enabled", false))
     }
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
+    var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
+    var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
+    var dashboardClock by remember { mutableStateOf(Instant.now()) }
     var resultTaskId by remember { mutableStateOf("") }
     var fetchedResult by remember { mutableStateOf<PeeLinkResult?>(null) }
     var fetchingResult by remember { mutableStateOf(false) }
@@ -89,8 +94,16 @@ fun GitHubBuildPanel(
 
     LaunchedEffect(context) {
         val activityStore = PeeLinkQueueActivityStore(context)
+        val graphStore = PeeLinkTaskGraphStore(context)
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
+            taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
+            dashboardClock = Instant.now()
+            if (selectedGraphTaskId != null &&
+                taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
+            ) {
+                selectedGraphTaskId = null
+            }
             delay(3000)
         }
     }
@@ -504,6 +517,160 @@ fun GitHubBuildPanel(
                         else "Automatic polling is off.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    taskGraph?.let { graph ->
+                        val snapshotAgeSeconds = Duration.between(graph.capturedAt, dashboardClock)
+                            .seconds.coerceAtLeast(0)
+                        val snapshotIsStale = snapshotAgeSeconds > 30 * 60
+                        val readyCount = graph.nodes.count { it.state == PeeLinkGraphState.READY }
+                        val waitingCount = graph.nodes.count { it.state == PeeLinkGraphState.WAITING }
+                        val blockedCount = graph.nodes.count {
+                            it.state == PeeLinkGraphState.BLOCKED || it.state == PeeLinkGraphState.CYCLIC
+                        }
+                        val scheduledCount = graph.nodes.count { it.state == PeeLinkGraphState.SCHEDULED }
+                        val permissionWaitCount = graph.nodes.count { it.state == PeeLinkGraphState.PERMISSION_WAIT }
+                        Text("Task dependency dashboard", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "${graph.totalTaskCount} Tasks · $readyCount ready · $waitingCount waiting · " +
+                                "$blockedCount blocked/cyclic · $scheduledCount scheduled · $permissionWaitCount permission-wait (visible nodes)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (graph.omittedTaskCount > 0) {
+                            Text(
+                                "${graph.omittedTaskCount} additional Tasks omitted from this local view (display limit: ${PeeLinkTaskGraphProjection.MAX_NODES}).",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(graph.nodes, key = { it.taskId }) { node ->
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedGraphTaskId =
+                                            if (selectedGraphTaskId == node.taskId) null else node.taskId
+                                        resultTaskId = node.taskId
+                                        fetchedResult = null
+                                        artifactDownloadStatus = ""
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(node.taskId, style = MaterialTheme.typography.labelMedium)
+                                            Text(node.state.wireValue.uppercase(), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Text(
+                                            "${node.operationType} · priority ${node.priority} (effective ${node.effectivePriority})",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        if (node.dependencies.isNotEmpty()) {
+                                            Text(
+                                                "Depends on: " + node.dependencies.joinToString(", "),
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        graph.nodes.firstOrNull { it.taskId == selectedGraphTaskId }?.let { selected ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Task details", style = MaterialTheme.typography.titleSmall)
+                                    Text(selected.taskId, style = MaterialTheme.typography.bodyMedium)
+                                    Text("Operation: ${selected.operationType}")
+                                    Text("State: ${selected.state.wireValue}")
+                                    Text("Declared priority: ${selected.priority}")
+                                    Text("Effective priority: ${selected.effectivePriority}")
+                                    Text("Not before: ${selected.notBefore ?: "Not scheduled"}")
+                                    Text("Dependency edges", style = MaterialTheme.typography.labelMedium)
+                                    if (selected.dependencies.isEmpty()) {
+                                        Text("No prerequisites.", style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        selected.dependencies.forEach { dependencyId ->
+                                            val dependencyNode = graph.nodes.firstOrNull {
+                                                it.taskId == dependencyId
+                                            }
+                                            Text(
+                                                "$dependencyId → ${dependencyNode?.state?.wireValue ?: "outside local snapshot"}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                    Text("Recent transitions", style = MaterialTheme.typography.labelMedium)
+                                    val taskEvents = queueActivity.filter { it.taskId == selected.taskId }.take(8)
+                                    if (taskEvents.isEmpty()) {
+                                        Text("No local lifecycle events recorded yet.", style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        taskEvents.forEach { event ->
+                                            Text(
+                                                "${event.status.uppercase()} · ${event.updatedAt} · ${event.detail}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            if (snapshotIsStale) {
+                                "Snapshot is stale · last captured ${snapshotAgeSeconds / 60} min ago at ${graph.capturedAt}"
+                            } else {
+                                "Snapshot refreshed ${snapshotAgeSeconds / 60} min ago · captured at ${graph.capturedAt}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (snapshotIsStale) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val stalledTasks = PeeLinkTaskHealthInspector.findPotentiallyStalled(
+                        queueActivity,
+                        dashboardClock
+                    )
+                    if (stalledTasks.isNotEmpty()) {
+                        Text(
+                            "Potentially stalled Tasks",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            "No new local lifecycle event for at least ${PeeLinkTaskHealthInspector.DEFAULT_STALE_AFTER.toMinutes()} minutes. This is a review signal, not proof of failure; no automatic rerun is performed.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        stalledTasks.take(10).forEach { candidate ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(candidate.taskId, style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            "${candidate.lastKnownStatus.uppercase()} · ${candidate.ageSeconds / 60} min without an update",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedGraphTaskId = candidate.taskId.takeIf { id ->
+                                                taskGraph?.nodes?.any { it.taskId == id } == true
+                                            }
+                                            resultTaskId = candidate.taskId
+                                            fetchedResult = null
+                                            artifactDownloadStatus = ""
+                                        }
+                                    ) { Text("Inspect Result") }
+                                }
+                            }
+                        }
+                    }
                     if (queueActivity.isNotEmpty()) {
                         Text("Recent Task lifecycle events", style = MaterialTheme.typography.labelLarge)
                         LazyColumn(

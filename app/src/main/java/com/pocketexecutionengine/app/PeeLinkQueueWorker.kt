@@ -350,12 +350,13 @@ class PeeLinkQueueWorker(
             val allowRemotePython = prefs.getBoolean("allow_remote_python", false)
             val allowInputDownloads = prefs.getBoolean("allow_input_downloads", false)
             val inboxTasks = queue.listInboxTasks()
-            inboxTasks.filter { task ->
+            val permissionWaitTaskIds = inboxTasks.filter { task ->
                 (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
                     (task.operationType == "run_python" && !allowRemotePython) ||
                     (runCatching { PeeLinkInputManifest.parse(task.inputManifest).isNotEmpty() }.getOrDefault(false) &&
                         !allowInputDownloads)
-            }.forEach { task ->
+            }.mapTo(linkedSetOf()) { it.taskId }
+            inboxTasks.filter { it.taskId in permissionWaitTaskIds }.forEach { task ->
                 val detail = when {
                     task.operationType == "workspace" && !allowRemoteWorkspaceOperations ->
                         "Workspace Task is waiting for the device owner's workspace-operation opt-in"
@@ -420,6 +421,19 @@ class PeeLinkQueueWorker(
                         blockedBy = cycleDependencies.ifEmpty { listOf(task.taskId) }
                     )
                 } else report
+            }
+            // Dashboard persistence is observational only: a local UI-storage
+            // failure must never prevent queue processing or Task execution.
+            runCatching {
+                PeeLinkTaskGraphStore(applicationContext).save(
+                    PeeLinkTaskGraphProjection.create(
+                        tasks = inboxTasks,
+                        dependencyReports = dependencyReports,
+                        cycleTaskIds = dependencyCycleTaskIds,
+                        now = now,
+                        permissionWaitTaskIds = permissionWaitTaskIds
+                    )
+                )
             }
             dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
                 .forEach { task ->
