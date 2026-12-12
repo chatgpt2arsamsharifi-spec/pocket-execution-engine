@@ -48,7 +48,7 @@ class PeeLinkRecoveryCenterTest {
     @Test
     fun filtersUnreviewedAndReviewedWithoutRemovingAdvice() {
         assertEquals(
-            listOf("task-failed-0003", "task-urgent-0001"),
+            listOf("task-urgent-0001", "task-failed-0003"),
             PeeLinkRecoveryCenter.filter(
                 advice, reviews, "", PeeLinkRecoveryCenterFilter.UNREVIEWED
             ).map { it.taskId }
