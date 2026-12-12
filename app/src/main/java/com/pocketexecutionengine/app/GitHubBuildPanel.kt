@@ -299,6 +299,9 @@ fun GitHubBuildPanel(
                                     approvingRerun = false
                                 }
                             }
+                        } else {
+                            buildStatus = "Enable the PEE Link queue and select its repository and branch before submitting an approval."
+                            onStatus(buildStatus)
                         }
                     }
                 ) { Text(if (approvingRerun) "Recording approval…" else "Approve one rerun") }
