@@ -570,6 +570,9 @@ fun GitHubBuildPanel(
                                 "Task source, input contents, Result payloads, activity details, credentials and local paths are excluded.",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (artifactDownloadStatus.isNotBlank()) {
+                            Text(artifactDownloadStatus, style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(
                             "${graph.totalTaskCount} Tasks · $readyCount ready · $waitingCount waiting · " +
                                 "$blockedCount blocked/cyclic · $scheduledCount scheduled · $permissionWaitCount permission-wait (visible nodes)",
