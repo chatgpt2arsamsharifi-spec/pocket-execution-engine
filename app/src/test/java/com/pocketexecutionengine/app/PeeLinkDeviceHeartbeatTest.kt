@@ -33,6 +33,11 @@ class PeeLinkDeviceHeartbeatTest {
         }
     }
 
+    @Test fun directConstructionCannotSerializeInvalidDeviceIdentity() {
+        val invalid = PeeLinkDeviceHeartbeat("../other", now, "polling")
+        assertThrows(IllegalArgumentException::class.java) { invalid.toJson() }
+    }
+
     @Test fun invalidStateIsRejected() {
         val json = JSONObject()
             .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
