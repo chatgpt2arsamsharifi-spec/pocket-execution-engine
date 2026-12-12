@@ -82,6 +82,24 @@ class PeeLinkTaskGraphProjectionTest {
     }
 
     @Test
+    fun keepsCyclesVisibleAheadOfLargeReadyBacklog() {
+        val readyTasks = (0 until 250).map { index ->
+            task("task-ready-%04d".format(index))
+        }
+        val cycle = task("task-cycle-visible", "task-cycle-peer")
+        val snapshot = PeeLinkTaskGraphProjection.create(
+            readyTasks + cycle,
+            emptyMap(),
+            cycleTaskIds = setOf(cycle.taskId),
+            now = now
+        )
+
+        assertEquals(200, snapshot.nodes.size)
+        assertEquals(PeeLinkGraphState.CYCLIC, snapshot.nodes.first().state)
+        assertEquals(1, snapshot.nodes.count { it.taskId == cycle.taskId })
+    }
+
+    @Test
     fun snapshotJsonRoundTripPreservesGraphAndNullableSchedule() {
         val root = task("task-root-0001")
         val child = task("task-child-001", root.taskId, notBefore = now.plusSeconds(30))
