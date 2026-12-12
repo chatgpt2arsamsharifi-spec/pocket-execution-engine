@@ -534,6 +534,42 @@ fun GitHubBuildPanel(
                         val scheduledCount = graph.nodes.count { it.state == PeeLinkGraphState.SCHEDULED }
                         val permissionWaitCount = graph.nodes.count { it.state == PeeLinkGraphState.PERMISSION_WAIT }
                         Text("Task dependency dashboard", style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val report = PeeLinkTaskDiagnosticsReport.build(
+                                        taskGraph,
+                                        queueActivity,
+                                        Instant.now()
+                                    ).toString(2)
+                                    val clipboard = context.getSystemService(
+                                        android.content.ClipboardManager::class.java
+                                    )
+                                    clipboard?.setPrimaryClip(
+                                        android.content.ClipData.newPlainText(
+                                            "PEE Task diagnostics",
+                                            report
+                                        )
+                                    )
+                                    artifactDownloadStatus = if (clipboard != null) {
+                                        "Privacy-preserving Task diagnostics copied to clipboard."
+                                    } else {
+                                        "Clipboard service is unavailable."
+                                    }
+                                } catch (error: Exception) {
+                                    artifactDownloadStatus =
+                                        "Could not create diagnostics: ${error.message ?: error::class.java.simpleName}"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Copy privacy-safe diagnostics")
+                        }
+                        Text(
+                            "Copies Task IDs, states, dependency metadata and recent lifecycle timestamps only. " +
+                                "Task source, input contents, Result payloads, activity details, credentials and local paths are excluded.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Text(
                             "${graph.totalTaskCount} Tasks · $readyCount ready · $waitingCount waiting · " +
                                 "$blockedCount blocked/cyclic · $scheduledCount scheduled · $permissionWaitCount permission-wait (visible nodes)",
