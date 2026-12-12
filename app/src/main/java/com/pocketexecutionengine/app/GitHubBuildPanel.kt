@@ -1051,9 +1051,22 @@ fun GitHubBuildPanel(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                     OutlinedButton(
-                                        onClick = { showRerunApprovalConfirmation = true },
-                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank()
-                                    ) { Text("Approve one-time rerun…") }
+                                        onClick = {
+                                            val actionStore = PeeLinkRecoveryActionQueueStore(context)
+                                            val action = actionStore.enqueue(
+                                                handoff.taskId,
+                                                PeeLinkRecoveryQueuedAction.APPROVE_ONE_TIME_RERUN
+                                            )
+                                            recoveryActionQueue = actionStore.read()
+                                            selectedRecoveryActionId = action.actionId
+                                            showRerunApprovalConfirmation = true
+                                        },
+                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank() &&
+                                            recoveryActionQueue.none {
+                                                it.taskId == handoff.taskId &&
+                                                    it.status == PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION
+                                            }
+                                    ) { Text("Queue one-time rerun approval…") }
                                 }
                                 if (handoff.structuredLogs.length() > 0) {
                                     Text("Structured logs", style = MaterialTheme.typography.labelMedium)
