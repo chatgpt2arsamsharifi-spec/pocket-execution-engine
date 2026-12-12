@@ -191,7 +191,18 @@ fun GitHubBuildPanel(
 
     if (showRerunApprovalConfirmation) {
         AlertDialog(
-            onDismissRequest = { if (!approvingRerun) showRerunApprovalConfirmation = false },
+            onDismissRequest = {
+                if (!approvingRerun) {
+                    selectedRecoveryActionId?.let { actionId ->
+                        recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                            actionId, PeeLinkRecoveryActionStatus.CANCELLED,
+                            detail = "Owner dismissed the confirmation dialog"
+                        )
+                    }
+                    selectedRecoveryActionId = null
+                    showRerunApprovalConfirmation = false
+                }
+            },
             title = { Text("Approve one rerun?") },
             text = {
                 Text(
