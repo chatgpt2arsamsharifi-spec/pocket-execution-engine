@@ -16,11 +16,15 @@ data class PeeLinkDeviceHeartbeat(
     val lastSeenAt: Instant,
     val appState: String
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
-        .put("device_id", deviceId)
-        .put("last_seen_at", lastSeenAt.toString())
-        .put("app_state", appState)
+    fun toJson(): JSONObject {
+        require(DEVICE_ID.matches(deviceId)) { "Invalid heartbeat device ID" }
+        require(appState in APP_STATES) { "Invalid heartbeat app state" }
+        return JSONObject()
+            .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
+            .put("device_id", deviceId)
+            .put("last_seen_at", lastSeenAt.toString())
+            .put("app_state", appState)
+    }
 
     fun healthAt(
         now: Instant,
