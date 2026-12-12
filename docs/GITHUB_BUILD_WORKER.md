@@ -453,3 +453,7 @@ Recommendations are deterministic and limited to 100 entries before the dashboar
 The advisor is observational only. It never reruns a Task, clears or steals a claim, changes permissions, cancels work, edits dependencies, or writes to GitHub. For an ambiguous interrupted execution, inspect workspace changes and external side effects before considering the existing one-time rerun approval flow. A stale claim is not proof that its owner is dead; verify the owner and device before manual intervention.
 
 When the graph snapshot is unavailable or stale, the advisor also uses the latest `permission_wait` and `scheduled_wait` activity events as fallback signals. This preserves actionable guidance without requiring a successful graph refresh.
+
+## Local recovery review acknowledgements
+
+Recovery cards can be marked as reviewed on this device. Acknowledgements are keyed by Task ID and recommendation kind, stored locally, and bounded to the 200 most recent unique reviews. They do not dismiss the underlying recommendation, change Task state, modify GitHub claims or Results, grant permissions, or trigger execution. A changed recommendation kind is a separate review item. The review ledger is local metadata and is not included in the privacy-safe diagnostics export.
