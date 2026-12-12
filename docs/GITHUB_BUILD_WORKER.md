@@ -441,3 +441,5 @@ closed. This exposes owner and claim time when a process stopped between the
 two marker writes, so stale-claim review does not incorrectly report missing
 ownership metadata.
 
+
+- The Task dashboard can copy a versioned, privacy-preserving diagnostics JSON report to the clipboard. It includes bounded graph metadata, state counts, dependency IDs, and up to 50 recent lifecycle timestamps. It deliberately excludes Task source, input contents, Result payloads, activity detail strings, credentials, local paths, and artifact bytes. The report is intended for manual sharing and does not upload data automatically.
