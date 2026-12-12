@@ -11,6 +11,7 @@ enum class PeeLinkGraphState(val wireValue: String) {
     WAITING("waiting"),
     BLOCKED("blocked"),
     SCHEDULED("scheduled"),
+    PERMISSION_WAIT("permission_wait"),
     CYCLIC("cyclic");
 
     companion object {
@@ -100,13 +101,15 @@ object PeeLinkTaskGraphProjection {
         PeeLinkGraphState.BLOCKED -> 1
         PeeLinkGraphState.WAITING -> 2
         PeeLinkGraphState.SCHEDULED -> 3
-        PeeLinkGraphState.READY -> 4
+        PeeLinkGraphState.PERMISSION_WAIT -> 4
+        PeeLinkGraphState.READY -> 5
     }
 
     fun create(
         tasks: Collection<PeeLinkTask>,
         dependencyReports: Map<String, PeeLinkDependencyReport>,
         cycleTaskIds: Set<String>,
+        permissionWaitTaskIds: Set<String> = emptySet(),
         now: Instant
     ): PeeLinkTaskGraphSnapshot {
         val nodes = tasks.map { task ->
@@ -114,6 +117,7 @@ object PeeLinkTaskGraphProjection {
             val state = when {
                 task.taskId in cycleTaskIds -> PeeLinkGraphState.CYCLIC
                 task.notBefore?.isAfter(now) == true -> PeeLinkGraphState.SCHEDULED
+                task.taskId in permissionWaitTaskIds -> PeeLinkGraphState.PERMISSION_WAIT
                 report?.state == PeeLinkDependencyState.BLOCKED -> PeeLinkGraphState.BLOCKED
                 report?.state == PeeLinkDependencyState.WAITING || report == null ->
                     PeeLinkGraphState.WAITING
