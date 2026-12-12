@@ -1088,8 +1088,11 @@ fun GitHubBuildPanel(
                                         ) {
                                             Text(if (reconcilingRecoveryActionId == action.actionId) "Checking GitHub…" else "Reconcile with GitHub")
                                         }
-                                        action.verifiedAt?.let {
-                                            Text("Last verified: $it", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (action.verifiedAt != null) {
+                                        Text("Reconciled at: ${action.verifiedAt}", style = MaterialTheme.typography.bodySmall)
+                                        action.remoteState?.let {
+                                            Text("GitHub marker state: ${it.name}", style = MaterialTheme.typography.bodySmall)
                                         }
                                         action.remoteMarkerSha?.let {
                                             Text("Remote marker SHA: $it", style = MaterialTheme.typography.bodySmall)

@@ -236,6 +236,17 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
         return updated
     }
 
+    @Synchronized
+    fun reconcile(
+        actionId: String,
+        inspection: PeeLinkRerunApprovalInspection,
+        now: Instant = Instant.now()
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        val updated = PeeLinkRecoveryActionQueueLedger.reconcile(read(), actionId, inspection, now)
+        persist(updated)
+        return updated
+    }
+
     private fun persist(entries: List<PeeLinkRecoveryActionQueueEntry>) {
         val json = JSONArray().apply {
             entries.forEach { entry ->
