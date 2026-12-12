@@ -446,7 +446,7 @@ ownership metadata.
 
 ## Deterministic recovery guidance
 
-The Task dashboard derives read-only recovery recommendations from the bounded dependency graph and latest local lifecycle events. It can identify dependency cycles, blocked or pending prerequisites, permission waits, scheduled Tasks, interrupted executions requiring approval, stale claims/executions, invalid Tasks, retry waits, worker errors, and queued work.
+The Task dashboard derives read-only recovery recommendations from the bounded dependency graph and latest local lifecycle events. It can identify dependency cycles, blocked or pending prerequisites, permission waits, scheduled Tasks, interrupted executions requiring approval, stale claims/executions, invalid Tasks, failed Results, retry waits, worker errors, and queued work.
 
 Recommendations are deterministic and limited to 100 entries before the dashboard displays the first eight. When graph state and lifecycle history disagree, the higher-priority lifecycle signal wins; in particular, `needs_approval` and stale execution signals take precedence over ordinary dependency waiting. Stale detection uses the same 12-minute threshold as the Task health inspector.
 
