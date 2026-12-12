@@ -743,30 +743,33 @@ fun GitHubBuildPanel(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Card(modifier = Modifier.weight(1f)) {
-                            Column(modifier = Modifier.padding(8.dp)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
                                 Text(recoverySummary.total.toString(), style = MaterialTheme.typography.titleLarge)
-                                Text("Signals", style = MaterialTheme.typography.labelSmall)
+                                Text("Total", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         Card(modifier = Modifier.weight(1f)) {
-                            Column(modifier = Modifier.padding(8.dp)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
                                 Text(
                                     recoverySummary.unreviewed.toString(),
                                     style = MaterialTheme.typography.titleLarge,
                                     color = MaterialTheme.colorScheme.error
                                 )
-                                Text("Unreviewed", style = MaterialTheme.typography.labelSmall)
+                                Text("New", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         Card(modifier = Modifier.weight(1f)) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    recoverySummary.urgent.toString(),
-                                    style = MaterialTheme.typography.titleLarge
-                                )
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(recoverySummary.reviewed.toString(), style = MaterialTheme.typography.titleLarge)
+                                Text("Reviewed", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Card(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(recoverySummary.urgent.toString(), style = MaterialTheme.typography.titleLarge)
                                 Text("Urgent", style = MaterialTheme.typography.labelSmall)
                             }
                         }
