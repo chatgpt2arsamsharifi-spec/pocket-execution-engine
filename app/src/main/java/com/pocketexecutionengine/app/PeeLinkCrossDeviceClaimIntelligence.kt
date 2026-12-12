@@ -122,7 +122,7 @@ object PeeLinkCrossDeviceClaimIntelligence {
             return PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.SELF_OWNED,
                 "self_claim_observed",
-                "The remote claim marker matches this device; local and remote claim ledgers should be reconciled.",
+                "The remote claim marker matches this device; local and remote claim ledgers should be reconciled (age: ${age ?: "unknown"} min).",
                 owner, age, requiresOwnerReview = true
             )
         }
@@ -131,14 +131,14 @@ object PeeLinkCrossDeviceClaimIntelligence {
             PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.OTHER_DEVICE_STALE,
                 "stale_claim_review",
-                "Claim owned by another device is at least ${staleAfter.toMinutes()} minutes old. It is not a lease and was not taken over.",
+                "Claim owned by $owner is ${age ?: "at least ${staleAfter.toMinutes()}"} minutes old. It is not a lease and was not taken over.",
                 owner, age, requiresOwnerReview = true
             )
         } else {
             PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.OTHER_DEVICE_ACTIVE,
                 "cross_device_owner",
-                "Task is claimed by another device; waiting for its Result. Claim ownership remains unchanged.",
+                "Task is claimed by $owner (claim age: ${age ?: "unknown"} min); waiting for its Result. Ownership remains unchanged.",
                 owner, age
             )
         }
