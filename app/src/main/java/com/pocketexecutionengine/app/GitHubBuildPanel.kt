@@ -267,7 +267,19 @@ fun GitHubBuildPanel(
                                     }
                                     onStatus(buildStatus)
                                 } catch (error: Exception) {
-                                    buildStatus = "Could not approve rerun: ${error.message ?: error::class.java.simpleName}"
+                                    val actionId = queuedAction?.actionId
+                                    if (actionId != null) {
+                                        recoveryActionQueue = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                PeeLinkRecoveryActionQueueStore(context).transition(
+                                                    actionId,
+                                                    PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN,
+                                                    detail = "Approval submission needs reconciliation: ${error.message ?: error::class.java.simpleName}"
+                                                )
+                                            }
+                                        }.getOrElse { recoveryActionQueue }
+                                    }
+                                    buildStatus = "Could not confirm rerun approval. Check the GitHub control marker before retrying: ${error.message ?: error::class.java.simpleName}"
                                     onStatus(buildStatus)
                                 } finally {
                                     approvingRerun = false
