@@ -92,7 +92,7 @@ object PeeLinkRecoveryAdvisor {
                 ))
                 "running" -> if (ageSeconds >= staleAfter.seconds) add(PeeLinkRecoveryAdvice(
                     event.taskId, PeeLinkRecoveryKind.STALE_EXECUTION,
-                    "Execution has had no newer local lifecycle event for at least 12 minutes.",
+                    "Execution has had no newer local lifecycle event for at least ${staleAfter.toMinutes()} minutes.",
                     "Inspect the Result, device activity, and workspace for partial effects. Do not trigger another run while the outcome is uncertain."
                 ))
                 "stale_claim_review" -> add(PeeLinkRecoveryAdvice(
