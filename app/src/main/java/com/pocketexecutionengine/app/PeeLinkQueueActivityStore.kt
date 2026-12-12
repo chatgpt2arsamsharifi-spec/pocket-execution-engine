@@ -1,6 +1,5 @@
 package com.pocketexecutionengine.app
 
-import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,7 +90,10 @@ class PeeLinkQueueActivityStore(context: Context) {
         private const val MAX_DETAIL_CHARS = 240
         internal val ALLOWED_STATUSES = setOf(
             "queued", "claimed", "running", "retry_wait", "completed", "failed",
-            "cancelled", "needs_approval", "worker_error", "dependency_wait", "scheduled_wait", "invalid_task", "remote_claimed", "stale_claim_review", "permission_wait"
+            "cancelled", "needs_approval", "worker_error", "dependency_wait",
+            "scheduled_wait", "invalid_task", "remote_claimed", "stale_claim_review",
+            "permission_wait", "cross_device_owner", "self_claim_observed",
+            "claim_unavailable", "claim_clock_skew"
         )
     }
 }
