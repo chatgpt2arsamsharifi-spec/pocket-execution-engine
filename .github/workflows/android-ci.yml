@@ -33,6 +33,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  runner-smoke:
+    # Temporary diagnostic: distinguish hosted-runner allocation failures from
+    # Android toolchain/emulator failures. Remove after CI runner allocation is stable.
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Confirm hosted runner allocation
+        run: |
+          echo "PEE hosted-runner smoke test"
+          echo "event=$GITHUB_EVENT_NAME"
+          echo "ref=$GITHUB_REF"
+          uname -a
+          df -h /
+
   build:
     # Pin the runner image while the emulator action is validated; ubuntu-latest moved to 26.04 and the API 35 AVD stopped booting there.
     runs-on: ubuntu-24.04
