@@ -88,6 +88,10 @@ fun GitHubBuildPanel(
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var recoveryReviews by remember { mutableStateOf<List<PeeLinkRecoveryReview>>(emptyList()) }
     var recoveryActionAudit by remember { mutableStateOf<List<PeeLinkRecoveryActionAuditEntry>>(emptyList()) }
+    var recoveryActionQueue by remember { mutableStateOf<List<PeeLinkRecoveryActionQueueEntry>>(emptyList()) }
+    var recoveryActionQueueFilter by remember { mutableStateOf(PeeLinkRecoveryActionQueueFilter.ALL) }
+    var recoveryActionQueueSearch by remember { mutableStateOf("") }
+    var selectedRecoveryActionId by remember { mutableStateOf<String?>(null) }
     var recoveryCenterFilter by remember { mutableStateOf(PeeLinkRecoveryCenterFilter.ALL) }
     var recoveryCenterSearch by remember { mutableStateOf("") }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
@@ -106,11 +110,13 @@ fun GitHubBuildPanel(
         val graphStore = PeeLinkTaskGraphStore(context)
         val recoveryReviewStore = PeeLinkRecoveryReviewStore(context)
         val recoveryAuditStore = PeeLinkRecoveryActionAuditStore(context)
+        val recoveryActionQueueStore = PeeLinkRecoveryActionQueueStore(context)
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
             taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
             recoveryReviews = withContext(Dispatchers.IO) { recoveryReviewStore.read() }
             recoveryActionAudit = withContext(Dispatchers.IO) { recoveryAuditStore.read() }
+            recoveryActionQueue = withContext(Dispatchers.IO) { recoveryActionQueueStore.read() }
             dashboardClock = Instant.now()
             if (selectedGraphTaskId != null &&
                 taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
@@ -185,7 +191,18 @@ fun GitHubBuildPanel(
 
     if (showRerunApprovalConfirmation) {
         AlertDialog(
-            onDismissRequest = { if (!approvingRerun) showRerunApprovalConfirmation = false },
+            onDismissRequest = {
+                if (!approvingRerun) {
+                    selectedRecoveryActionId?.let { actionId ->
+                        recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                            actionId, PeeLinkRecoveryActionStatus.CANCELLED,
+                            detail = "Owner dismissed the confirmation dialog"
+                        )
+                    }
+                    selectedRecoveryActionId = null
+                    showRerunApprovalConfirmation = false
+                }
+            },
             title = { Text("Approve one rerun?") },
             text = {
                 Text(
@@ -198,7 +215,8 @@ fun GitHubBuildPanel(
                 TextButton(
                     enabled = !approvingRerun,
                     onClick = {
-                        val taskId = fetchedResult?.taskId
+                        val queuedAction = recoveryActionQueue.firstOrNull { it.actionId == selectedRecoveryActionId }
+                        val taskId = queuedAction?.taskId
                         // Approvals must target the exact repository/branch configured
                         // for the background queue, not merely the current picker.
                         val repository = bridgePreferences.getString("repository", null)
@@ -224,6 +242,13 @@ fun GitHubBuildPanel(
                                             )
                                         ).createRerunApproval(taskId)
                                     }
+                                    recoveryActionQueue = withContext(Dispatchers.IO) {
+                                        PeeLinkRecoveryActionQueueStore(context).transition(
+                                            queuedAction!!.actionId,
+                                            PeeLinkRecoveryActionStatus.APPROVED,
+                                            detail = "GitHub accepted the one-time approval marker"
+                                        )
+                                    }
                                     val auditWarning = runCatching {
                                         recoveryActionAudit = withContext(Dispatchers.IO) {
                                             PeeLinkRecoveryActionAuditStore(context)
@@ -233,6 +258,7 @@ fun GitHubBuildPanel(
                                         " Local audit could not be saved: ${it.message ?: it::class.java.simpleName}."
                                     }.orEmpty()
                                     showRerunApprovalConfirmation = false
+                                    selectedRecoveryActionId = null
                                     if (bridgeEnabled) {
                                         PeeLinkQueueScheduler.checkNow(context)
                                         buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check.$auditWarning"
@@ -240,13 +266,42 @@ fun GitHubBuildPanel(
                                         buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it.$auditWarning"
                                     }
                                     onStatus(buildStatus)
+                                } catch (cancelled: CancellationException) {
+                                    val actionId = queuedAction?.actionId
+                                    if (actionId != null) {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                PeeLinkRecoveryActionQueueStore(context).transition(
+                                                    actionId,
+                                                    PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN,
+                                                    detail = "Approval submission was cancelled; inspect the GitHub control marker"
+                                                )
+                                            }
+                                        }
+                                    }
+                                    throw cancelled
                                 } catch (error: Exception) {
-                                    buildStatus = "Could not approve rerun: ${error.message ?: error::class.java.simpleName}"
+                                    val actionId = queuedAction?.actionId
+                                    if (actionId != null) {
+                                        recoveryActionQueue = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                PeeLinkRecoveryActionQueueStore(context).transition(
+                                                    actionId,
+                                                    PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN,
+                                                    detail = "Approval submission needs reconciliation: ${error.message ?: error::class.java.simpleName}"
+                                                )
+                                            }
+                                        }.getOrElse { recoveryActionQueue }
+                                    }
+                                    buildStatus = "Could not confirm rerun approval. Check the GitHub control marker before retrying: ${error.message ?: error::class.java.simpleName}"
                                     onStatus(buildStatus)
                                 } finally {
                                     approvingRerun = false
                                 }
                             }
+                        } else {
+                            buildStatus = "Enable the PEE Link queue and select its repository and branch before submitting an approval."
+                            onStatus(buildStatus)
                         }
                     }
                 ) { Text(if (approvingRerun) "Recording approval…" else "Approve one rerun") }
@@ -254,7 +309,16 @@ fun GitHubBuildPanel(
             dismissButton = {
                 TextButton(
                     enabled = !approvingRerun,
-                    onClick = { showRerunApprovalConfirmation = false }
+                    onClick = {
+                        selectedRecoveryActionId?.let { actionId ->
+                            recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                                actionId, PeeLinkRecoveryActionStatus.CANCELLED,
+                                detail = "Owner cancelled before submitting approval"
+                            )
+                        }
+                        selectedRecoveryActionId = null
+                        showRerunApprovalConfirmation = false
+                    }
                 ) { Text("Cancel") }
             }
         )
@@ -880,6 +944,103 @@ fun GitHubBuildPanel(
                         }
                     }
 
+                    Text("Recovery Action Queue", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Actions are stored locally. Only an explicit confirmation submits a GitHub approval. An uncertain network result is marked for reconciliation and must not be blindly repeated.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = recoveryActionQueueSearch,
+                        onValueChange = { recoveryActionQueueSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search action history") },
+                        placeholder = { Text("Task ID, action ID, or status") }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PeeLinkRecoveryActionQueueFilter.values().forEach { filter ->
+                            val count = PeeLinkRecoveryActionQueueLedger.filter(
+                                recoveryActionQueue, filter
+                            ).size
+                            FilterChip(
+                                selected = recoveryActionQueueFilter == filter,
+                                onClick = { recoveryActionQueueFilter = filter },
+                                label = { Text("${filter.label} · $count") }
+                            )
+                        }
+                    }
+                    val visibleRecoveryActions = PeeLinkRecoveryActionQueueLedger.filter(
+                        recoveryActionQueue, recoveryActionQueueFilter, recoveryActionQueueSearch
+                    )
+                    if (visibleRecoveryActions.isEmpty()) {
+                        Text("No recovery actions match this filter.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        visibleRecoveryActions.take(10).forEach { action ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        "${action.action.name.replace('_', ' ')} · ${action.taskId}",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(
+                                        action.status.label,
+                                        color = when (action.status) {
+                                            PeeLinkRecoveryActionStatus.APPROVED -> MaterialTheme.colorScheme.primary
+                                            PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        "Updated: ${action.updatedAt}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    action.detail?.let {
+                                        Text(it, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (action.status == PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    selectedRecoveryActionId = action.actionId
+                                                    showRerunApprovalConfirmation = true
+                                                }
+                                            ) { Text("Review and confirm") }
+                                            TextButton(
+                                                onClick = {
+                                                    recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                                                        action.actionId,
+                                                        PeeLinkRecoveryActionStatus.CANCELLED,
+                                                        detail = "Owner cancelled queued request from action history"
+                                                    )
+                                                }
+                                            ) { Text("Cancel request") }
+                                        }
+                                    }
+                                    if (action.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
+                                        Text(
+                                            "Inspect bridge/v1/control/${action.taskId}.json before requesting another approval.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (visibleRecoveryActions.size > 10) {
+                            Text(
+                                "Showing 10 of ${visibleRecoveryActions.size} actions. Refine the search to narrow history.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
                     if (recoveryActionAudit.isNotEmpty()) {
                         Text("Recent recovery actions", style = MaterialTheme.typography.labelLarge)
                         recoveryActionAudit.take(8).forEach { entry ->
@@ -1045,9 +1206,25 @@ fun GitHubBuildPanel(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                     OutlinedButton(
-                                        onClick = { showRerunApprovalConfirmation = true },
-                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank()
-                                    ) { Text("Approve one-time rerun…") }
+                                        onClick = {
+                                            val actionStore = PeeLinkRecoveryActionQueueStore(context)
+                                            val action = actionStore.enqueue(
+                                                handoff.taskId,
+                                                PeeLinkRecoveryQueuedAction.APPROVE_ONE_TIME_RERUN
+                                            )
+                                            recoveryActionQueue = actionStore.read()
+                                            selectedRecoveryActionId = action.actionId
+                                            showRerunApprovalConfirmation = true
+                                        },
+                                        enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank() &&
+                                            recoveryActionQueue.none {
+                                                it.taskId == handoff.taskId &&
+                                                    it.status in setOf(
+                                                        PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION,
+                                                        PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN
+                                                    )
+                                            }
+                                    ) { Text("Queue one-time rerun approval…") }
                                 }
                                 if (handoff.structuredLogs.length() > 0) {
                                     Text("Structured logs", style = MaterialTheme.typography.labelMedium)
