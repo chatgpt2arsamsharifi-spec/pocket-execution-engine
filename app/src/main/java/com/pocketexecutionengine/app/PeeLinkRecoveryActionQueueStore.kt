@@ -203,7 +203,7 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
                         createdAt = Instant.parse(item.getString("created_at")),
                         updatedAt = Instant.parse(item.getString("updated_at")),
                         detail = item.optString("detail").takeIf { it.isNotBlank() && it != "null" }?.take(240),
-                        verifiedAt = item.optString("verified_at").takeIf { it.isNotBlank() && it != "null" }?.let(Instant::parse),
+                        verifiedAt = item.optString("verified_at").takeIf { it.isNotBlank() && it != "null" }?.let { Instant.parse(it) },
                         remoteMarkerSha = item.optString("remote_marker_sha").takeIf { it.isNotBlank() && it != "null" },
                         remoteState = item.optString("remote_state").takeIf { it.isNotBlank() && it != "null" }
                             ?.let(PeeLinkRerunApprovalRemoteState::valueOf)

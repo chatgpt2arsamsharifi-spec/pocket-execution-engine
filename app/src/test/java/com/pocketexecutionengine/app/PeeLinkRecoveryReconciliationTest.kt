@@ -69,13 +69,13 @@ class PeeLinkRecoveryReconciliationTest {
 
     @Test
     fun recognizesConsumedApprovalMarker() {
-        val inspected = client(content(marker(action = "approval_consumed"))).inspectRerunApproval(taskId)
+        val inspected = client(content(marker(action = "approval_consumed"))).inspectRerunApproval(taskId, "approval-00000001")
         assertEquals(PeeLinkRerunApprovalRemoteState.CONSUMED, inspected.state)
     }
 
     @Test
     fun treatsOnlyNotFoundAsVerifiedAbsence() {
-        val inspected = client(GitHubHttpResponse(404, "not found")).inspectRerunApproval(taskId)
+        val inspected = client(GitHubHttpResponse(404, "not found")).inspectRerunApproval(taskId, "approval-00000001")
         assertEquals(PeeLinkRerunApprovalRemoteState.NOT_FOUND, inspected.state)
         assertNull(inspected.markerSha)
     }
@@ -83,9 +83,9 @@ class PeeLinkRecoveryReconciliationTest {
     @Test
     fun rejectsMalformedJsonAndMismatchedTaskId() {
         val malformed = GitHubHttpResponse(200, """{"encoding":"base64","content":"bm90LWpzb24=","sha":"$validSha"}""")
-        assertThrows(Exception::class.java) { client(malformed).inspectRerunApproval(taskId) }
+        assertThrows(Exception::class.java) { client(malformed).inspectRerunApproval(taskId, "approval-00000001") }
         assertThrows(IllegalArgumentException::class.java) {
-            client(content(marker(id = "task-reconcile-0002"))).inspectRerunApproval(taskId)
+            client(content(marker(id = "task-reconcile-0002"))).inspectRerunApproval(taskId, "approval-00000001")
         }
     }
 
@@ -108,10 +108,10 @@ class PeeLinkRecoveryReconciliationTest {
     @Test
     fun rejectsUnknownActionAndInvalidBlobSha() {
         assertThrows(IllegalArgumentException::class.java) {
-            client(content(marker(action = "cancel"))).inspectRerunApproval(taskId)
+            client(content(marker(action = "cancel"))).inspectRerunApproval(taskId, "approval-00000001")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            client(content(marker(), sha = "not-a-git-sha")).inspectRerunApproval(taskId)
+            client(content(marker(), sha = "not-a-git-sha")).inspectRerunApproval(taskId, "approval-00000001")
         }
     }
 
@@ -123,7 +123,7 @@ class PeeLinkRecoveryReconciliationTest {
             Ledger(), { now }
         )
         assertThrows(GitHubApiException::class.java) {
-            failing.inspectRerunApproval(taskId)
+            failing.inspectRerunApproval(taskId, "approval-00000001")
         }
     }
 
