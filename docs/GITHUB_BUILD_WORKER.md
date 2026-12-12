@@ -457,3 +457,7 @@ When the graph snapshot is unavailable or stale, the advisor also uses the lates
 ## Local recovery review acknowledgements
 
 Recovery cards can be marked as reviewed on this device. Acknowledgements are keyed by Task ID and recommendation kind, stored locally, and bounded to the 200 most recent unique reviews. They do not dismiss the underlying recommendation, change Task state, modify GitHub claims or Results, grant permissions, or trigger execution. A changed recommendation kind is a separate review item. The review ledger is local metadata and is not included in the privacy-safe diagnostics export.
+
+## Recovery action audit trail
+
+After GitHub accepts a one-time rerun approval marker, PEE attempts to record it in a device-local audit ledger. If local audit persistence fails, the UI still reports the remote approval as successful and separately warns that its local audit entry could not be saved. Each entry contains the Task ID, action kind, approval ID, and local timestamp. The ledger retains the 100 newest unique approval IDs and is displayed in the Task dashboard. It does not store tokens, Task source, Result payloads, or workspace paths, and is not uploaded or included in privacy-safe diagnostics. A failed GitHub approval request does not create an audit entry.
