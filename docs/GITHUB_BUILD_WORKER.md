@@ -483,3 +483,15 @@ The queue retains at most 100 records and supports local search plus All, Pendin
 - Reconciliation records the verification timestamp, remote marker SHA when present, and remote marker state in the bounded local action history.
 - Reconciliation never writes to GitHub, never creates a new approval, and never reruns a Task. A verified absence only removes the ambiguity; any new approval still requires a separate owner-initiated confirmation.
 - Unit coverage includes pending and consumed markers, 404 absence, malformed marker content, Task ID mismatch, unknown marker action, and transport failure.
+
+
+### Automatic recovery reconciliation
+
+When the PEE Link queue is enabled, its existing WorkManager poll also performs a bounded, read-only reconciliation pass for ambiguous owner actions before considering inbox execution. This pass is independent of the remote-Python and workspace-operation opt-ins; turning those execution permissions off does not disable read-only recovery inspection.
+
+- At most three `OUTCOME_UNKNOWN` actions are inspected per worker cycle.
+- Each action is checked no more often than once per 15 minutes on this device.
+- A successful, fully validated GitHub marker inspection updates the local action history using the same exact action-ID correlation as manual reconciliation.
+- Network, rate-limit, malformed-marker, and integrity failures leave the action unresolved and record only a bounded error code and attempt timestamp. The original ambiguity is never converted into success or absence based on an error.
+- The pass performs no GitHub writes, does not submit approvals, does not rerun Tasks, and does not change Task claims or execution permissions.
+- Automatic inspection is opportunistic: WorkManager periodic scheduling is subject to Android background limits, and it is not guaranteed to run at an exact time. The manual **Reconcile with GitHub** action remains available.
