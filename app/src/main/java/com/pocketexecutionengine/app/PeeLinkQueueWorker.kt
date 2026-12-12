@@ -351,7 +351,7 @@ class PeeLinkQueueWorker(
                 java.time.Duration.between(lastHeartbeat, heartbeatNow) >= java.time.Duration.ofMinutes(5)
             ) {
                 runCatching {
-                    queue.publishDeviceHeartbeat(PeeLinkDeviceHeartbeat.create(deviceId, heartbeatNow, "idle"))
+                    queue.publishDeviceHeartbeat(PeeLinkDeviceHeartbeat.create(deviceId, heartbeatNow, "working"))
                 }.onSuccess {
                     prefs.edit().putString("device_heartbeat_published_at", heartbeatNow.toString()).apply()
                 }
