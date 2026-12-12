@@ -59,12 +59,14 @@ class PeeLinkRecoveryAdvisorTest {
             event("task-invalid-0001", "invalid_task"),
             event("task-retry-00001", "retry_wait"),
             event("task-worker-0001", "worker_error"),
+            event("task-failed-0001", "failed"),
             event("task-queue-00001", "queued")
         ), now)
-        assertEquals(4, result.size)
+        assertEquals(5, result.size)
         assertTrue(result.any { it.kind == PeeLinkRecoveryKind.INVALID_TASK })
         assertTrue(result.any { it.kind == PeeLinkRecoveryKind.RETRY_WAIT })
         assertTrue(result.any { it.kind == PeeLinkRecoveryKind.WORKER_ERROR })
+        assertTrue(result.any { it.kind == PeeLinkRecoveryKind.FAILED_RESULT })
         assertTrue(result.any { it.kind == PeeLinkRecoveryKind.QUEUED })
         assertFalse(result.joinToString { it.reason + it.nextStep }.contains("sensitive-detail"))
     }
