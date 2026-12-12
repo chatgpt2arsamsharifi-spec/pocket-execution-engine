@@ -532,6 +532,31 @@ class PeeLinkGitHubQueueClient(
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }
     }
 
+    /** Publishes a bounded heartbeat for this opaque device ID. */
+    fun publishDeviceHeartbeat(heartbeat: PeeLinkDeviceHeartbeat): String {
+        val path = "bridge/v1/devices/${heartbeat.deviceId}.json"
+        val existing = readFile(path)
+        val response = putFile(
+            relativePath = path,
+            content = heartbeat.toJson().toString(),
+            sha = existing?.optString("sha")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            message = "PEE Link: device heartbeat ${heartbeat.deviceId}"
+        )
+        require(response.statusCode == 200 || response.statusCode == 201) {
+            "Unexpected GitHub heartbeat status: HTTP ${response.statusCode}"
+        }
+        return JSONObject(response.body).optJSONObject("commit")?.optString("sha").orEmpty()
+    }
+
+    /** Reads one device heartbeat by its validated opaque device ID. */
+    fun readDeviceHeartbeat(deviceId: String): PeeLinkDeviceHeartbeat? {
+        require(deviceId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Invalid heartbeat device ID"
+        }
+        val file = readFile("bridge/v1/devices/$deviceId.json") ?: return null
+        return PeeLinkDeviceHeartbeat.fromJson(JSONObject(decodeContent(file)), deviceId)
+    }
+
     /** Reads one published Result, returning null until the Task has a Result file. */
     fun readResult(taskId: String): PeeLinkResult? {
         require(taskId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) { "Invalid Task ID" }

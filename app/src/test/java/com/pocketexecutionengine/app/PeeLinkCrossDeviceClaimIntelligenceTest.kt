@@ -40,6 +40,37 @@ class PeeLinkCrossDeviceClaimIntelligenceTest {
         assertTrue(assessed.detail.contains("not a lease"))
     }
 
+    @Test fun freshHeartbeatKeepsOldForeignClaimClassifiedAsActive() {
+        val oldClaim = claim(at = now.minusSeconds(20 * 60L))
+        val recentHeartbeat = PeeLinkDeviceHeartbeat.create(foreign, now.minusSeconds(30), "working")
+        val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(
+            oldClaim, null, now, local, recentHeartbeat
+        )
+        assertEquals(PeeLinkCrossDeviceState.OTHER_DEVICE_ACTIVE, assessed.state)
+        assertEquals(PeeLinkDeviceHealthState.ONLINE, assessed.deviceHealth)
+        assertFalse(assessed.requiresOwnerReview)
+    }
+
+    @Test fun staleHeartbeatDoesNotRescueOldForeignClaim() {
+        val oldClaim = claim(at = now.minusSeconds(20 * 60L))
+        val oldHeartbeat = PeeLinkDeviceHeartbeat.create(foreign, now.minusSeconds(31 * 60L), "idle")
+        val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(
+            oldClaim, null, now, local, oldHeartbeat
+        )
+        assertEquals(PeeLinkCrossDeviceState.OTHER_DEVICE_STALE, assessed.state)
+        assertEquals(PeeLinkDeviceHealthState.STALE, assessed.deviceHealth)
+        assertTrue(assessed.requiresOwnerReview)
+    }
+
+    @Test fun heartbeatForDifferentDeviceCannotInfluenceClaimAssessment() {
+        val wrongHeartbeat = PeeLinkDeviceHeartbeat.create("device-other-0001", now, "working")
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkCrossDeviceClaimIntelligence.assess(
+                claim(), null, now, local, wrongHeartbeat
+            )
+        }
+    }
+
     @Test fun matchingLocalOwnerIsReportedAsLedgerInconsistency() {
         val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(claim(local), null, now, local)
         assertEquals(PeeLinkCrossDeviceState.SELF_OWNED, assessed.state)

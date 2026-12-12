@@ -21,6 +21,7 @@ data class PeeLinkCrossDeviceAssessment(
     val detail: String,
     val ownerDeviceId: String? = null,
     val ageMinutes: Long? = null,
+    val deviceHealth: PeeLinkDeviceHealthState? = null,
     val requiresOwnerReview: Boolean = false,
     val markProcessed: Boolean = false
 )
@@ -38,6 +39,7 @@ object PeeLinkCrossDeviceClaimIntelligence {
         result: PeeLinkResult?,
         now: Instant,
         localDeviceId: String,
+        heartbeat: PeeLinkDeviceHeartbeat? = null,
         staleAfter: Duration = PeeLinkClaimInspection.STALE_AFTER
     ): PeeLinkCrossDeviceAssessment {
         require(localDeviceId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
@@ -53,6 +55,9 @@ object PeeLinkCrossDeviceClaimIntelligence {
         }
 
         val owner = claim?.claimedBy
+        require(heartbeat == null || heartbeat.deviceId == owner) {
+            "Heartbeat device ID does not match the observed claim owner"
+        }
         val age = claim?.claimedAt?.let {
             Duration.between(it, now).seconds.coerceAtLeast(0) / 60
         }
@@ -127,19 +132,28 @@ object PeeLinkCrossDeviceClaimIntelligence {
             )
         }
         val stale = claim.isStale(now, staleAfter)
+        val health = heartbeat?.healthAt(now)
+        if (owner != localDeviceId && stale && health == PeeLinkDeviceHealthState.ONLINE) {
+            return PeeLinkCrossDeviceAssessment(
+                PeeLinkCrossDeviceState.OTHER_DEVICE_ACTIVE,
+                "cross_device_owner",
+                "Claim is old, but device $owner sent a recent heartbeat (age: ${age ?: "unknown"} min); waiting for its Result.",
+                owner, age, deviceHealth = health
+            )
+        }
         return if (stale) {
             PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.OTHER_DEVICE_STALE,
                 "stale_claim_review",
                 "Claim owned by $owner is ${age ?: "at least ${staleAfter.toMinutes()}"} minutes old. It is not a lease and was not taken over.",
-                owner, age, requiresOwnerReview = true
+                owner, age, deviceHealth = health, requiresOwnerReview = true
             )
         } else {
             PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.OTHER_DEVICE_ACTIVE,
                 "cross_device_owner",
                 "Task is claimed by $owner (claim age: ${age ?: "unknown"} min); waiting for its Result. Ownership remains unchanged.",
-                owner, age
+                owner, age, deviceHealth = health
             )
         }
     }

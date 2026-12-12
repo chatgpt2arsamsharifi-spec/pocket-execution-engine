@@ -59,7 +59,10 @@ object PeeLinkQueueScheduler {
         check(editor.commit()) { "Could not save PEE Link queue settings" }
 
         val manager = WorkManager.getInstance(context)
-        if (enabled && (allowRemotePython || allowRemoteWorkspaceOperations)) {
+        // Keep the queue worker alive whenever the bridge is enabled.
+        // It also performs read-only recovery reconciliation and device heartbeat
+        // maintenance when remote execution permissions are deliberately disabled.
+        if (enabled) {
             val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
                 .addTag(EXECUTION_WORK_TAG)
                 .setConstraints(
@@ -342,6 +345,21 @@ class PeeLinkQueueWorker(
                     activity.record(taskId, "invalid_task", "Skipped malformed or expired inbox Task")
                 }
             )
+            // Publish a small opaque device heartbeat at most once every five minutes.
+            // Failure is non-fatal: queue execution and recovery must remain available.
+            val heartbeatNow = Instant.now()
+            val lastHeartbeat = prefs.getString("device_heartbeat_published_at", null)
+                ?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            if (lastHeartbeat == null ||
+                java.time.Duration.between(lastHeartbeat, heartbeatNow) >= java.time.Duration.ofMinutes(5)
+            ) {
+                runCatching {
+                    queue.publishDeviceHeartbeat(PeeLinkDeviceHeartbeat.create(deviceId, heartbeatNow, "polling"))
+                }.onSuccess {
+                    prefs.edit().putString("device_heartbeat_published_at", heartbeatNow.toString()).apply()
+                }
+            }
+
             // Reconcile uncertain owner actions before considering new work. This path is
             // read-only and remains available even when remote execution opt-ins are off.
             val recoveryStore = PeeLinkRecoveryActionQueueStore(applicationContext)
@@ -406,10 +424,22 @@ class PeeLinkQueueWorker(
             val allDiscoveredTasks = inboxTasks.filter { task ->
                 isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython, allowInputDownloads)
             }
+            val remoteHeartbeatCache = mutableMapOf<String, PeeLinkDeviceHeartbeat?>()
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
                 val remoteResult = queue.readResult(task.taskId)
-                val resolution = PeeLinkRemoteClaimRecovery.resolve(claim, remoteResult, now, deviceId)
+                val heartbeat = claim?.let { remoteClaim ->
+                    if (remoteHeartbeatCache.containsKey(remoteClaim.claimedBy)) {
+                        remoteHeartbeatCache[remoteClaim.claimedBy]
+                    } else {
+                        runCatching { queue.readDeviceHeartbeat(remoteClaim.claimedBy) }
+                            .getOrNull()
+                            .also { remoteHeartbeatCache[remoteClaim.claimedBy] = it }
+                    }
+                }
+                val resolution = PeeLinkRemoteClaimRecovery.resolve(
+                    claim, remoteResult, now, deviceId, heartbeat
+                )
                 if (resolution.markProcessed) ledger.recordCompleted(task.idempotencyKey)
                 activity.record(task.taskId, resolution.activityStatus, resolution.detail)
             }
