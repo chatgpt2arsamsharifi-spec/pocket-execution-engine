@@ -222,16 +222,20 @@ fun GitHubBuildPanel(
                                             )
                                         ).createRerunApproval(taskId)
                                     }
-                                    recoveryActionAudit = withContext(Dispatchers.IO) {
-                                        PeeLinkRecoveryActionAuditStore(context)
-                                            .recordApproval(taskId, approvalId)
-                                    }
+                                    val auditWarning = runCatching {
+                                        recoveryActionAudit = withContext(Dispatchers.IO) {
+                                            PeeLinkRecoveryActionAuditStore(context)
+                                                .recordApproval(taskId, approvalId)
+                                        }
+                                    }.exceptionOrNull()?.let {
+                                        " Local audit could not be saved: ${it.message ?: it::class.java.simpleName}."
+                                    }.orEmpty()
                                     showRerunApprovalConfirmation = false
                                     if (bridgeEnabled) {
                                         PeeLinkQueueScheduler.checkNow(context)
-                                        buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check."
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check.$auditWarning"
                                     } else {
-                                        buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it."
+                                        buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it.$auditWarning"
                                     }
                                     onStatus(buildStatus)
                                 } catch (error: Exception) {
