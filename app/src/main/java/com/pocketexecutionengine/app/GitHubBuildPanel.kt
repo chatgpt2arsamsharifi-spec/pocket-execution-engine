@@ -543,6 +543,8 @@ fun GitHubBuildPanel(
                                         selectedGraphTaskId =
                                             if (selectedGraphTaskId == node.taskId) null else node.taskId
                                         resultTaskId = node.taskId
+                                        fetchedResult = null
+                                        artifactDownloadStatus = ""
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
