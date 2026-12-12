@@ -215,7 +215,8 @@ fun GitHubBuildPanel(
                 TextButton(
                     enabled = !approvingRerun,
                     onClick = {
-                        val taskId = fetchedResult?.taskId
+                        val queuedAction = recoveryActionQueue.firstOrNull { it.actionId == selectedRecoveryActionId }
+                        val taskId = queuedAction?.taskId
                         // Approvals must target the exact repository/branch configured
                         // for the background queue, not merely the current picker.
                         val repository = bridgePreferences.getString("repository", null)
