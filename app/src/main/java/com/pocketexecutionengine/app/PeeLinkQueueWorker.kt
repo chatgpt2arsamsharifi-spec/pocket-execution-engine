@@ -385,6 +385,7 @@ class PeeLinkQueueWorker(
             if (!allowRemoteWorkspaceOperations && !allowRemotePython) {
                 return@withContext ListenableWorker.Result.success()
             }
+            val now = Instant.now()
             val inboxTasks = queue.listInboxTasks()
             val permissionWaitTaskIds = inboxTasks.filter { task ->
                 (task.operationType == "workspace" && !allowRemoteWorkspaceOperations) ||
