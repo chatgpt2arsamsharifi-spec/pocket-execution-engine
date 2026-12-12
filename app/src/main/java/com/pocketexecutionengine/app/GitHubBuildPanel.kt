@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Duration
+import java.time.Instant
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +85,7 @@ fun GitHubBuildPanel(
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
     var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
+    var dashboardClock by remember { mutableStateOf(Instant.now()) }
     var resultTaskId by remember { mutableStateOf("") }
     var fetchedResult by remember { mutableStateOf<PeeLinkResult?>(null) }
     var fetchingResult by remember { mutableStateOf(false) }
@@ -95,6 +98,7 @@ fun GitHubBuildPanel(
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
             taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
+            dashboardClock = Instant.now()
             if (selectedGraphTaskId != null &&
                 taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
             ) {
@@ -514,6 +518,9 @@ fun GitHubBuildPanel(
                         style = MaterialTheme.typography.bodySmall
                     )
                     taskGraph?.let { graph ->
+                        val snapshotAgeSeconds = Duration.between(graph.capturedAt, dashboardClock)
+                            .seconds.coerceAtLeast(0)
+                        val snapshotIsStale = snapshotAgeSeconds > 30 * 60
                         val readyCount = graph.nodes.count { it.state == PeeLinkGraphState.READY }
                         val waitingCount = graph.nodes.count { it.state == PeeLinkGraphState.WAITING }
                         val blockedCount = graph.nodes.count {
@@ -613,8 +620,14 @@ fun GitHubBuildPanel(
                             }
                         }
                         Text(
-                            "Snapshot captured: ${graph.capturedAt}",
-                            style = MaterialTheme.typography.bodySmall
+                            if (snapshotIsStale) {
+                                "Snapshot is stale · last captured ${snapshotAgeSeconds / 60} min ago at ${graph.capturedAt}"
+                            } else {
+                                "Snapshot refreshed ${snapshotAgeSeconds / 60} min ago · captured at ${graph.capturedAt}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (snapshotIsStale) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (queueActivity.isNotEmpty()) {
