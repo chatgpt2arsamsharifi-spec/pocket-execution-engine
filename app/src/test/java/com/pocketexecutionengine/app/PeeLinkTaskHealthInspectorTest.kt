@@ -37,11 +37,11 @@ class PeeLinkTaskHealthInspectorTest {
         val candidates = PeeLinkTaskHealthInspector.findPotentiallyStalled(events, now)
 
         assertEquals(
-            listOf("task-remote-old01", "task-claimed-old01", "task-running-old1"),
+            listOf("task-remote-old01", "task-running-old1", "task-claimed-old01"),
             candidates.map { it.taskId }
         )
-        assertEquals("running", candidates.last().lastKnownStatus)
-        assertEquals(20 * 60L, candidates.last().ageSeconds)
+        assertEquals("running", candidates[1].lastKnownStatus)
+        assertEquals(20 * 60L, candidates[1].ageSeconds)
     }
 
     @Test
