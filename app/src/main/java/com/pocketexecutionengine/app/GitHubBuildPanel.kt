@@ -520,10 +520,11 @@ fun GitHubBuildPanel(
                             it.state == PeeLinkGraphState.BLOCKED || it.state == PeeLinkGraphState.CYCLIC
                         }
                         val scheduledCount = graph.nodes.count { it.state == PeeLinkGraphState.SCHEDULED }
+                        val permissionWaitCount = graph.nodes.count { it.state == PeeLinkGraphState.PERMISSION_WAIT }
                         Text("Task dependency dashboard", style = MaterialTheme.typography.labelLarge)
                         Text(
                             "${graph.totalTaskCount} Tasks · $readyCount ready · $waitingCount waiting · " +
-                                "$blockedCount blocked/cyclic · $scheduledCount scheduled (counts for visible nodes)",
+                                "$blockedCount blocked/cyclic · $scheduledCount scheduled · $permissionWaitCount permission-wait (visible nodes)",
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (graph.omittedTaskCount > 0) {
@@ -541,6 +542,7 @@ fun GitHubBuildPanel(
                                     onClick = {
                                         selectedGraphTaskId =
                                             if (selectedGraphTaskId == node.taskId) null else node.taskId
+                                        resultTaskId = node.taskId
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
