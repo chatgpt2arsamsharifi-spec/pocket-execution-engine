@@ -59,7 +59,10 @@ object PeeLinkQueueScheduler {
         check(editor.commit()) { "Could not save PEE Link queue settings" }
 
         val manager = WorkManager.getInstance(context)
-        if (enabled && (allowRemotePython || allowRemoteWorkspaceOperations)) {
+        // Keep the queue worker alive whenever the bridge is enabled.
+        // It also performs read-only recovery reconciliation and device heartbeat
+        // maintenance when remote execution permissions are deliberately disabled.
+        if (enabled) {
             val request = PeriodicWorkRequestBuilder<PeeLinkQueueWorker>(15, TimeUnit.MINUTES)
                 .addTag(EXECUTION_WORK_TAG)
                 .setConstraints(
