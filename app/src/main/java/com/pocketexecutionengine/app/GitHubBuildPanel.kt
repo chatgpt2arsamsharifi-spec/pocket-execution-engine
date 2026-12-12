@@ -87,6 +87,7 @@ fun GitHubBuildPanel(
     }
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var recoveryReviews by remember { mutableStateOf<List<PeeLinkRecoveryReview>>(emptyList()) }
+    var recoveryActionAudit by remember { mutableStateOf<List<PeeLinkRecoveryActionAuditEntry>>(emptyList()) }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
     var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
     var graphSearchQuery by remember { mutableStateOf("") }
@@ -102,10 +103,12 @@ fun GitHubBuildPanel(
         val activityStore = PeeLinkQueueActivityStore(context)
         val graphStore = PeeLinkTaskGraphStore(context)
         val recoveryReviewStore = PeeLinkRecoveryReviewStore(context)
+        val recoveryAuditStore = PeeLinkRecoveryActionAuditStore(context)
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
             taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
             recoveryReviews = withContext(Dispatchers.IO) { recoveryReviewStore.read() }
+            recoveryActionAudit = withContext(Dispatchers.IO) { recoveryAuditStore.read() }
             dashboardClock = Instant.now()
             if (selectedGraphTaskId != null &&
                 taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
@@ -218,6 +221,10 @@ fun GitHubBuildPanel(
                                                 )
                                             )
                                         ).createRerunApproval(taskId)
+                                    }
+                                    recoveryActionAudit = withContext(Dispatchers.IO) {
+                                        PeeLinkRecoveryActionAuditStore(context)
+                                            .recordApproval(taskId, approvalId)
                                     }
                                     showRerunApprovalConfirmation = false
                                     if (bridgeEnabled) {
@@ -772,6 +779,31 @@ fun GitHubBuildPanel(
                                         }
                                         ) { Text("Inspect Task") }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (recoveryActionAudit.isNotEmpty()) {
+                        Text("Recent recovery actions", style = MaterialTheme.typography.labelLarge)
+                        recoveryActionAudit.take(8).forEach { entry ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        "${entry.action.name.replace('_', ' ')} · ${entry.taskId}",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(
+                                        "Recorded locally: ${entry.recordedAt}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        "Approval ID: ${entry.approvalId}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 }
                             }
                         }
