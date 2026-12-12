@@ -495,3 +495,19 @@ When the PEE Link queue is enabled, its existing WorkManager poll also performs 
 - Network, rate-limit, malformed-marker, and integrity failures leave the action unresolved and record only a bounded error code and attempt timestamp. The original ambiguity is never converted into success or absence based on an error.
 - The pass performs no GitHub writes, does not submit approvals, does not rerun Tasks, and does not change Task claims or execution permissions.
 - Automatic inspection is opportunistic: WorkManager periodic scheduling is subject to Android background limits, and it is not guaranteed to run at an exact time. The manual **Reconcile with GitHub** action remains available.
+
+
+## Cross-device claim intelligence
+
+The queue worker passes its stable local device ID into the read-only claim
+assessment layer. The assessment distinguishes a claim owned by this device,
+an active claim owned by another device, a stale foreign claim, a claim whose
+timestamp is ahead of the local clock, an unavailable claim marker, and remote
+Result states (active, terminal, retryable, or requiring owner approval).
+
+These are observations, not leases. A stale claim is surfaced for owner review;
+the worker does not delete or rewrite claim markers, steal ownership, or launch
+a second execution. A remote terminal Result can reconcile the local idempotency
+ledger; retryable failures and ambiguous outcomes remain unresolved. The local
+activity journal stores only bounded Task IDs, state labels, timestamps, and
+short diagnostic details, never Task source or credentials.
