@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -85,6 +88,8 @@ fun GitHubBuildPanel(
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
     var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
+    var graphSearchQuery by remember { mutableStateOf("") }
+    var graphFilter by remember { mutableStateOf(PeeLinkTaskGraphFilter.ALL) }
     var dashboardClock by remember { mutableStateOf(Instant.now()) }
     var resultTaskId by remember { mutableStateOf("") }
     var fetchedResult by remember { mutableStateOf<PeeLinkResult?>(null) }
@@ -540,11 +545,45 @@ fun GitHubBuildPanel(
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
+                        OutlinedTextField(
+                            value = graphSearchQuery,
+                            onValueChange = { graphSearchQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Search Task ID, operation, or dependency") },
+                            singleLine = true
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                PeeLinkTaskGraphFilter.ALL to "All",
+                                PeeLinkTaskGraphFilter.NEEDS_ATTENTION to "Needs attention",
+                                PeeLinkTaskGraphFilter.READY to "Ready",
+                                PeeLinkTaskGraphFilter.WAITING to "Waiting",
+                                PeeLinkTaskGraphFilter.SCHEDULED to "Scheduled"
+                            ).forEach { (filter, label) ->
+                                FilterChip(
+                                    selected = graphFilter == filter,
+                                    onClick = { graphFilter = filter },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                        val visibleGraphNodes = PeeLinkTaskGraphSearch.filter(
+                            graph.nodes,
+                            graphSearchQuery,
+                            graphFilter
+                        )
+                        Text(
+                            "${visibleGraphNodes.size} of ${graph.nodes.size} visible dashboard nodes",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items(graph.nodes, key = { it.taskId }) { node ->
+                            items(visibleGraphNodes, key = { it.taskId }) { node ->
                                 OutlinedButton(
                                     onClick = {
                                         selectedGraphTaskId =
