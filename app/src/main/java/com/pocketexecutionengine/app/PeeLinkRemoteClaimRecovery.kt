@@ -17,13 +17,15 @@ object PeeLinkRemoteClaimRecovery {
         claim: PeeLinkClaimInspection?,
         result: PeeLinkResult?,
         now: Instant,
-        localDeviceId: String = "local-device-unavailable"
+        localDeviceId: String = "local-device-unavailable",
+        heartbeat: PeeLinkDeviceHeartbeat? = null
     ): PeeLinkRemoteClaimResolution {
         val assessment = PeeLinkCrossDeviceClaimIntelligence.assess(
             claim = claim,
             result = result,
             now = now,
-            localDeviceId = localDeviceId
+            localDeviceId = localDeviceId,
+            heartbeat = heartbeat
         )
         return PeeLinkRemoteClaimResolution(
             activityStatus = assessment.activityStatus,
