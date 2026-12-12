@@ -511,3 +511,21 @@ a second execution. A remote terminal Result can reconcile the local idempotency
 ledger; retryable failures and ambiguous outcomes remain unresolved. The local
 activity journal stores only bounded Task IDs, state labels, timestamps, and
 short diagnostic details, never Task source or credentials.
+
+
+## Device heartbeat and cross-device health
+
+Each enabled queue poll publishes a small versioned heartbeat at
+`bridge/v1/devices/{device_id}.json`, throttled to at most one update per
+five minutes. The record contains only the opaque device ID, last-seen
+timestamp, protocol version, and a coarse app state. It contains no account
+identity, project paths, Task source, logs, or credentials.
+
+When a Task is claimed by another device, the worker may read that device's
+heartbeat. A recent heartbeat (30-minute freshness window) prevents an old
+claim timestamp alone from being treated as proof that the device is gone.
+A stale or clock-skewed heartbeat is diagnostic evidence only and never
+authorizes claim takeover or duplicate execution. Heartbeat publication is
+best-effort and does not block queue execution; polling remains the fallback
+when heartbeat writes fail. GitHub receives one small contents update per
+active device per throttle window, so this is not a real-time presence system.
