@@ -1183,7 +1183,10 @@ fun GitHubBuildPanel(
                                         enabled = connected && !approvingRerun && !fetchingResult && clientId.isNotBlank() &&
                                             recoveryActionQueue.none {
                                                 it.taskId == handoff.taskId &&
-                                                    it.status == PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION
+                                                    it.status in setOf(
+                                                        PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION,
+                                                        PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN
+                                                    )
                                             }
                                     ) { Text("Queue one-time rerun approval…") }
                                 }
