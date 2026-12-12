@@ -56,25 +56,9 @@ object PeeLinkCrossDeviceClaimIntelligence {
         val age = claim?.claimedAt?.let {
             Duration.between(it, now).seconds.coerceAtLeast(0) / 60
         }
-        if (claim == null) {
-            return PeeLinkCrossDeviceAssessment(
-                PeeLinkCrossDeviceState.CLAIM_UNAVAILABLE,
-                "claim_unavailable",
-                "Claim marker could not be read; ownership is unknown. No takeover was attempted.",
-                requiresOwnerReview = true
-            )
-        }
-        if (claim.claimedAt?.isAfter(now) == true) {
-            return PeeLinkCrossDeviceAssessment(
-                PeeLinkCrossDeviceState.CLAIM_CLOCK_SKEW,
-                "claim_clock_skew",
-                "Claim timestamp is ahead of this device clock; freshness cannot be established.",
-                ownerDeviceId = owner,
-                ageMinutes = age,
-                requiresOwnerReview = true
-            )
-        }
 
+        // A validated Result is stronger evidence than claim age or a missing
+        // claim marker. Do not lose a terminal remote outcome due to clock skew.
         when (result?.status) {
             PeeLinkStatus.COMPLETED -> return PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.REMOTE_RESULT_TERMINAL, "completed",
@@ -116,6 +100,24 @@ object PeeLinkCrossDeviceClaimIntelligence {
             null -> Unit
         }
 
+        if (claim == null) {
+            return PeeLinkCrossDeviceAssessment(
+                PeeLinkCrossDeviceState.CLAIM_UNAVAILABLE,
+                "claim_unavailable",
+                "Claim marker could not be read; ownership is unknown. No takeover was attempted.",
+                requiresOwnerReview = true
+            )
+        }
+        if (claim.claimedAt?.isAfter(now) == true) {
+            return PeeLinkCrossDeviceAssessment(
+                PeeLinkCrossDeviceState.CLAIM_CLOCK_SKEW,
+                "claim_clock_skew",
+                "Claim timestamp is ahead of this device clock; freshness cannot be established.",
+                ownerDeviceId = owner,
+                ageMinutes = age,
+                requiresOwnerReview = true
+            )
+        }
         if (owner == localDeviceId) {
             return PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.SELF_OWNED,
