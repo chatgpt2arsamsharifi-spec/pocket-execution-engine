@@ -109,8 +109,8 @@ object PeeLinkTaskGraphProjection {
         tasks: Collection<PeeLinkTask>,
         dependencyReports: Map<String, PeeLinkDependencyReport>,
         cycleTaskIds: Set<String>,
-        permissionWaitTaskIds: Set<String> = emptySet(),
-        now: Instant
+        now: Instant,
+        permissionWaitTaskIds: Set<String> = emptySet()
     ): PeeLinkTaskGraphSnapshot {
         val nodes = tasks.map { task ->
             val report = dependencyReports[task.taskId]
