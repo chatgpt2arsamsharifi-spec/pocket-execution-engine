@@ -432,6 +432,42 @@ class PeeLinkGitHubQueueClient(
     }
 
     /**
+     * Reads and validates the remote one-time rerun approval marker without
+     * performing any write. A 404 is the only evidence classified as absent;
+     * malformed content and transport failures are propagated as inconclusive.
+     */
+    fun inspectRerunApproval(taskId: String): PeeLinkRerunApprovalInspection {
+        validateTaskId(taskId)
+        val file = readFile("bridge/v1/control/$taskId.json")
+            ?: return PeeLinkRerunApprovalInspection(PeeLinkRerunApprovalRemoteState.NOT_FOUND)
+        val marker = JSONObject(decodeContent(file))
+        require(marker.optString("protocol_version") == PeeLinkTask.CURRENT_VERSION) {
+            "Unsupported PEE Link control protocol version"
+        }
+        require(marker.optString("task_id") == taskId) {
+            "Control Task ID does not match its repository path"
+        }
+        val approvalId = marker.optString("approval_id")
+        require(approvalId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Rerun approval ID is malformed"
+        }
+        Instant.parse(marker.getString("approved_at"))
+        val state = when (marker.optString("action")) {
+            "approve_rerun" -> PeeLinkRerunApprovalRemoteState.PENDING
+            "approval_consumed" -> {
+                Instant.parse(marker.getString("consumed_at"))
+                PeeLinkRerunApprovalRemoteState.CONSUMED
+            }
+            else -> throw IllegalArgumentException("Control marker is not a recognized rerun approval")
+        }
+        val sha = file.optString("sha")
+        require(sha.matches(Regex("[A-Fa-f0-9]{40}"))) {
+            "GitHub control marker has no valid blob SHA"
+        }
+        return PeeLinkRerunApprovalInspection(state, sha)
+    }
+
+    /**
      * Atomically consumes a pending one-time rerun approval by replacing its
      * GitHub control file using the current blob SHA. A consumed marker cannot
      * authorize another attempt.

@@ -92,6 +92,7 @@ fun GitHubBuildPanel(
     var recoveryActionQueueFilter by remember { mutableStateOf(PeeLinkRecoveryActionQueueFilter.ALL) }
     var recoveryActionQueueSearch by remember { mutableStateOf("") }
     var selectedRecoveryActionId by remember { mutableStateOf<String?>(null) }
+    var reconcilingRecoveryActionId by remember { mutableStateOf<String?>(null) }
     var recoveryCenterFilter by remember { mutableStateOf(PeeLinkRecoveryCenterFilter.ALL) }
     var recoveryCenterSearch by remember { mutableStateOf("") }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
@@ -1025,10 +1026,74 @@ fun GitHubBuildPanel(
                                     }
                                     if (action.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
                                         Text(
-                                            "Inspect bridge/v1/control/${action.taskId}.json before requesting another approval.",
+                                            "The approval write had an uncertain outcome. Read GitHub before deciding whether another approval is safe.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.error
                                         )
+                                        OutlinedButton(
+                                            enabled = connected && clientId.isNotBlank() &&
+                                                reconcilingRecoveryActionId != action.actionId,
+                                            onClick = {
+                                                val repository = bridgePreferences.getString("repository", null)
+                                                val branch = bridgePreferences.getString("branch", null)
+                                                if (repository.isNullOrBlank() || branch.isNullOrBlank()) {
+                                                    buildStatus = "Cannot reconcile: configure the PEE Link repository and branch first."
+                                                    onStatus(buildStatus)
+                                                } else {
+                                                    reconcilingRecoveryActionId = action.actionId
+                                                    scope.launch {
+                                                        try {
+                                                            val provider = GitHubAccessTokenProvider(
+                                                                clientIdProvider = { clientId },
+                                                                credentials = AndroidGitHubCredentialRepository(tokenStore)
+                                                            )
+                                                            val inspection = withContext(Dispatchers.IO) {
+                                                                PeeLinkGitHubQueueClient(
+                                                                    repository = repository,
+                                                                    branch = branch,
+                                                                    tokenProvider = { provider() },
+                                                                    ledger = SharedPreferencesPeeLinkTaskLedger(
+                                                                        context.getSharedPreferences(
+                                                                            "pee_link_task_ledger",
+                                                                            android.content.Context.MODE_PRIVATE
+                                                                        )
+                                                                    )
+                                                                ).inspectRerunApproval(action.taskId)
+                                                            }
+                                                            recoveryActionQueue = withContext(Dispatchers.IO) {
+                                                                PeeLinkRecoveryActionQueueStore(context).reconcile(
+                                                                    action.actionId, inspection, Instant.now()
+                                                                )
+                                                            }
+                                                            buildStatus = when (inspection.state) {
+                                                                PeeLinkRerunApprovalRemoteState.NOT_FOUND ->
+                                                                    "GitHub verified that no approval marker exists. The request is reconciled as not submitted; a new request still requires explicit confirmation."
+                                                                PeeLinkRerunApprovalRemoteState.PENDING ->
+                                                                    "GitHub verified that the one-time approval marker exists. No new approval was submitted."
+                                                                PeeLinkRerunApprovalRemoteState.CONSUMED ->
+                                                                    "GitHub verified that the one-time approval marker was consumed. No new approval was submitted."
+                                                            }
+                                                            onStatus(buildStatus)
+                                                        } catch (cancelled: CancellationException) {
+                                                            throw cancelled
+                                                        } catch (error: Exception) {
+                                                            buildStatus = "Reconciliation inconclusive. The action remains in Needs reconciliation; no GitHub write was attempted. ${error.message ?: error::class.java.simpleName}"
+                                                            onStatus(buildStatus)
+                                                        } finally {
+                                                            reconcilingRecoveryActionId = null
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (reconcilingRecoveryActionId == action.actionId) "Checking GitHub…" else "Reconcile with GitHub")
+                                        }
+                                        action.verifiedAt?.let {
+                                            Text("Last verified: $it", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        action.remoteMarkerSha?.let {
+                                            Text("Remote marker SHA: $it", style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }
                                 }
                             }
