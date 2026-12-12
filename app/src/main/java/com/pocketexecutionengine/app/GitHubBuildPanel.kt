@@ -88,6 +88,10 @@ fun GitHubBuildPanel(
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var recoveryReviews by remember { mutableStateOf<List<PeeLinkRecoveryReview>>(emptyList()) }
     var recoveryActionAudit by remember { mutableStateOf<List<PeeLinkRecoveryActionAuditEntry>>(emptyList()) }
+    var recoveryActionQueue by remember { mutableStateOf<List<PeeLinkRecoveryActionQueueEntry>>(emptyList()) }
+    var recoveryActionQueueFilter by remember { mutableStateOf(PeeLinkRecoveryActionQueueFilter.ALL) }
+    var recoveryActionQueueSearch by remember { mutableStateOf("") }
+    var selectedRecoveryActionId by remember { mutableStateOf<String?>(null) }
     var recoveryCenterFilter by remember { mutableStateOf(PeeLinkRecoveryCenterFilter.ALL) }
     var recoveryCenterSearch by remember { mutableStateOf("") }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
@@ -106,11 +110,13 @@ fun GitHubBuildPanel(
         val graphStore = PeeLinkTaskGraphStore(context)
         val recoveryReviewStore = PeeLinkRecoveryReviewStore(context)
         val recoveryAuditStore = PeeLinkRecoveryActionAuditStore(context)
+        val recoveryActionQueueStore = PeeLinkRecoveryActionQueueStore(context)
         while (true) {
             queueActivity = withContext(Dispatchers.IO) { activityStore.recent() }
             taskGraph = withContext(Dispatchers.IO) { graphStore.read() }
             recoveryReviews = withContext(Dispatchers.IO) { recoveryReviewStore.read() }
             recoveryActionAudit = withContext(Dispatchers.IO) { recoveryAuditStore.read() }
+            recoveryActionQueue = withContext(Dispatchers.IO) { recoveryActionQueueStore.read() }
             dashboardClock = Instant.now()
             if (selectedGraphTaskId != null &&
                 taskGraph?.nodes?.none { it.taskId == selectedGraphTaskId } == true
