@@ -62,6 +62,15 @@ class PeeLinkCrossDeviceClaimIntelligenceTest {
         assertTrue(assessed.requiresOwnerReview)
     }
 
+    @Test fun heartbeatForDifferentDeviceCannotInfluenceClaimAssessment() {
+        val wrongHeartbeat = PeeLinkDeviceHeartbeat.create("device-other-0001", now, "working")
+        assertThrows(IllegalArgumentException::class.java) {
+            PeeLinkCrossDeviceClaimIntelligence.assess(
+                claim(), null, now, local, wrongHeartbeat
+            )
+        }
+    }
+
     @Test fun matchingLocalOwnerIsReportedAsLedgerInconsistency() {
         val assessed = PeeLinkCrossDeviceClaimIntelligence.assess(claim(local), null, now, local)
         assertEquals(PeeLinkCrossDeviceState.SELF_OWNED, assessed.state)
