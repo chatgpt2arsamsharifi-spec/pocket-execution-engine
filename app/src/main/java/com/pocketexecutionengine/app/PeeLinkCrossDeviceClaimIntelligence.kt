@@ -81,7 +81,7 @@ object PeeLinkCrossDeviceClaimIntelligence {
                 "Remote device published a completed Result.",
                 owner, age, markProcessed = true
             )
-            PeeLinkStatus.FAILED -> if (!result.retryable) {
+            PeeLinkStatus.FAILED -> if (result?.retryable != true) {
                 return PeeLinkCrossDeviceAssessment(
                     PeeLinkCrossDeviceState.REMOTE_RESULT_TERMINAL, "failed",
                     "Remote device published a terminal failed Result.",
@@ -106,7 +106,7 @@ object PeeLinkCrossDeviceClaimIntelligence {
             )
             PeeLinkStatus.QUEUED, PeeLinkStatus.CLAIMED, PeeLinkStatus.RUNNING -> return PeeLinkCrossDeviceAssessment(
                 PeeLinkCrossDeviceState.REMOTE_RESULT_ACTIVE, "remote_claimed",
-                when (result.status) {
+                when (result?.status) {
                     PeeLinkStatus.RUNNING -> "Remote device reports that execution is running."
                     PeeLinkStatus.CLAIMED -> "Remote device reports that the Task is claimed."
                     else -> "Remote device reports that the Task is queued."
