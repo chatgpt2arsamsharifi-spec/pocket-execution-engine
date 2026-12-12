@@ -6,6 +6,18 @@ import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
 
+enum class PeeLinkRerunApprovalRemoteState {
+    NOT_FOUND,
+    PENDING,
+    CONSUMED,
+    PREVIOUS_CONSUMED
+}
+
+data class PeeLinkRerunApprovalInspection(
+    val state: PeeLinkRerunApprovalRemoteState,
+    val markerSha: String? = null
+)
+
 enum class PeeLinkRecoveryQueuedAction {
     APPROVE_ONE_TIME_RERUN
 }
@@ -14,7 +26,8 @@ enum class PeeLinkRecoveryActionStatus(val label: String) {
     PENDING_CONFIRMATION("Pending confirmation"),
     APPROVED("Approved"),
     CANCELLED("Cancelled"),
-    OUTCOME_UNKNOWN("Needs reconciliation")
+    OUTCOME_UNKNOWN("Needs reconciliation"),
+    RECONCILED_NOT_FOUND("Verified not submitted")
 }
 
 enum class PeeLinkRecoveryActionQueueFilter(val label: String) {
@@ -22,7 +35,8 @@ enum class PeeLinkRecoveryActionQueueFilter(val label: String) {
     PENDING("Pending"),
     APPROVED("Approved"),
     CANCELLED("Cancelled"),
-    NEEDS_RECONCILIATION("Needs review")
+    NEEDS_RECONCILIATION("Needs review"),
+    NOT_SUBMITTED("Not submitted")
 }
 
 data class PeeLinkRecoveryActionQueueEntry(
@@ -32,7 +46,10 @@ data class PeeLinkRecoveryActionQueueEntry(
     val status: PeeLinkRecoveryActionStatus,
     val createdAt: Instant,
     val updatedAt: Instant,
-    val detail: String? = null
+    val detail: String? = null,
+    val verifiedAt: Instant? = null,
+    val remoteMarkerSha: String? = null,
+    val remoteState: PeeLinkRerunApprovalRemoteState? = null
 )
 
 /** Pure, bounded local queue ledger. It never performs remote actions itself. */
@@ -90,6 +107,48 @@ object PeeLinkRecoveryActionQueueLedger {
         }.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES)
     }
 
+    fun reconcile(
+        current: List<PeeLinkRecoveryActionQueueEntry>,
+        actionId: String,
+        inspection: PeeLinkRerunApprovalInspection,
+        now: Instant
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        require(actionIdPattern.matches(actionId)) { "Invalid action ID" }
+        val entry = current.firstOrNull { it.actionId == actionId }
+            ?: throw IllegalArgumentException("Recovery action was not found")
+        require(entry.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
+            "Only actions needing reconciliation can be reconciled"
+        }
+        val status = when (inspection.state) {
+            PeeLinkRerunApprovalRemoteState.NOT_FOUND,
+            PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED ->
+                PeeLinkRecoveryActionStatus.RECONCILED_NOT_FOUND
+            PeeLinkRerunApprovalRemoteState.PENDING,
+            PeeLinkRerunApprovalRemoteState.CONSUMED ->
+                PeeLinkRecoveryActionStatus.APPROVED
+        }
+        val detail = when (inspection.state) {
+            PeeLinkRerunApprovalRemoteState.NOT_FOUND ->
+                "Verified on GitHub: no control marker exists; no approval was found"
+            PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED ->
+                "Verified on GitHub: only an older consumed approval exists; this action ID was not submitted"
+            PeeLinkRerunApprovalRemoteState.PENDING ->
+                "Verified on GitHub: one-time rerun approval marker exists"
+            PeeLinkRerunApprovalRemoteState.CONSUMED ->
+                "Verified on GitHub: one-time rerun approval marker was consumed"
+        }
+        return current.map {
+            if (it.actionId == actionId) it.copy(
+                status = status,
+                updatedAt = now,
+                detail = detail,
+                verifiedAt = now,
+                remoteMarkerSha = inspection.markerSha,
+                remoteState = inspection.state
+            ) else it
+        }.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES)
+    }
+
     fun filter(
         entries: List<PeeLinkRecoveryActionQueueEntry>,
         filter: PeeLinkRecoveryActionQueueFilter,
@@ -107,6 +166,8 @@ object PeeLinkRecoveryActionQueueLedger {
                     entry.status == PeeLinkRecoveryActionStatus.CANCELLED
                 PeeLinkRecoveryActionQueueFilter.NEEDS_RECONCILIATION ->
                     entry.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN
+                PeeLinkRecoveryActionQueueFilter.NOT_SUBMITTED ->
+                    entry.status == PeeLinkRecoveryActionStatus.RECONCILED_NOT_FOUND
             }
             val matchesQuery = normalized.isBlank() ||
                 entry.taskId.lowercase().contains(normalized) ||
@@ -141,7 +202,11 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
                         status = PeeLinkRecoveryActionStatus.valueOf(item.getString("status")),
                         createdAt = Instant.parse(item.getString("created_at")),
                         updatedAt = Instant.parse(item.getString("updated_at")),
-                        detail = item.optString("detail").takeIf { it.isNotBlank() && it != "null" }?.take(240)
+                        detail = item.optString("detail").takeIf { it.isNotBlank() && it != "null" }?.take(240),
+                        verifiedAt = item.optString("verified_at").takeIf { it.isNotBlank() && it != "null" }?.let { Instant.parse(it) },
+                        remoteMarkerSha = item.optString("remote_marker_sha").takeIf { it.isNotBlank() && it != "null" },
+                        remoteState = item.optString("remote_state").takeIf { it.isNotBlank() && it != "null" }
+                            ?.let(PeeLinkRerunApprovalRemoteState::valueOf)
                     )
                 }.getOrNull()
             }.distinctBy { it.actionId }
@@ -175,6 +240,17 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
         return updated
     }
 
+    @Synchronized
+    fun reconcile(
+        actionId: String,
+        inspection: PeeLinkRerunApprovalInspection,
+        now: Instant = Instant.now()
+    ): List<PeeLinkRecoveryActionQueueEntry> {
+        val updated = PeeLinkRecoveryActionQueueLedger.reconcile(read(), actionId, inspection, now)
+        persist(updated)
+        return updated
+    }
+
     private fun persist(entries: List<PeeLinkRecoveryActionQueueEntry>) {
         val json = JSONArray().apply {
             entries.forEach { entry ->
@@ -187,6 +263,9 @@ class PeeLinkRecoveryActionQueueStore(context: Context) {
                         .put("created_at", entry.createdAt.toString())
                         .put("updated_at", entry.updatedAt.toString())
                         .put("detail", entry.detail)
+                        .put("verified_at", entry.verifiedAt?.toString())
+                        .put("remote_marker_sha", entry.remoteMarkerSha)
+                        .put("remote_state", entry.remoteState?.name)
                 )
             }
         }

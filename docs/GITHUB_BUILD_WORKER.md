@@ -472,4 +472,14 @@ The dashboard projects deterministic recovery advice into a local Recovery Contr
 
 The local Recovery Action Queue stores bounded, device-local records for owner-requested recovery actions. A one-time rerun approval first creates a `PENDING_CONFIRMATION` entry; only the explicit confirmation dialog submits the GitHub control marker. Successful GitHub acceptance transitions the entry to `APPROVED`, and cancelling the dialog records `CANCELLED`. If submission throws or its outcome cannot be confirmed, the entry becomes `OUTCOME_UNKNOWN` (shown as Needs reconciliation). Because GitHub content writes are not blindly retried, an uncertain entry must be checked against `bridge/v1/control/{task_id}.json` before another approval is requested.
 
-The queue retains at most 100 records and supports local search plus All, Pending, Approved, Cancelled, and Needs reconciliation filters. It stores only action identity, Task ID, action kind, status, timestamps, and a short diagnostic note; it does not store credentials, Task source, Result contents, or workspace paths. This is a local audit/coordination view, not a remote source of truth. No action runs automatically, and a queued request is not an approval until the owner confirms it and GitHub accepts the marker.
+The queue retains at most 100 records and supports local search plus All, Pending, Approved, Cancelled, Needs reconciliation, and Verified not submitted filters. It stores only action identity, Task ID, action kind, status, timestamps, and a short diagnostic note; it does not store credentials, Task source, Result contents, or workspace paths. This is a local audit/coordination view, not a remote source of truth. No action runs automatically, and a queued request is not an approval until the owner confirms it and GitHub accepts the marker.
+
+
+### Recovery reconciliation engine
+
+- Actions with an ambiguous approval write can be reconciled from the Recovery Action Queue using a read-only GitHub check.
+- The client reads only `bridge/v1/control/{task_id}.json`. A 404 is the only condition treated as verified absence; transport failures, malformed JSON, unsupported protocol versions, mismatched Task IDs, unknown actions, invalid timestamps, and invalid blob SHAs remain inconclusive.
+- A valid `approve_rerun` marker or `approval_consumed` marker reconciles the local action to Approved. A verified 404 reconciles it to Verified not submitted.
+- Reconciliation records the verification timestamp, remote marker SHA when present, and remote marker state in the bounded local action history.
+- Reconciliation never writes to GitHub, never creates a new approval, and never reruns a Task. A verified absence only removes the ambiguity; any new approval still requires a separate owner-initiated confirmation.
+- Unit coverage includes pending and consumed markers, 404 absence, malformed marker content, Task ID mismatch, unknown marker action, and transport failure.
