@@ -9,6 +9,7 @@ enum class PeeLinkRecoveryKind(val label: String, val rank: Int) {
     STALE_CLAIM("stale claim", 2),
     INVALID_TASK("invalid Task", 3),
     WORKER_ERROR("worker error", 4),
+    FAILED_RESULT("failed Result", 5),
     DEPENDENCY_CYCLE("dependency cycle", 5),
     DEPENDENCY_BLOCKED("dependency blocked", 6),
     PERMISSION_REQUIRED("permission required", 7),
@@ -104,6 +105,11 @@ object PeeLinkRecoveryAdvisor {
                     event.taskId, PeeLinkRecoveryKind.INVALID_TASK,
                     "The inbox Task did not pass protocol or security validation.",
                     "Check protocol_version, Task ID, expiry, permission booleans, operation type, and schema fields; publish a corrected Task rather than weakening device validation."
+                ))
+                "failed" -> add(PeeLinkRecoveryAdvice(
+                    event.taskId, PeeLinkRecoveryKind.FAILED_RESULT,
+                    "The Task reached a failed Result.",
+                    "Inspect the Result errors and test results. Correct the underlying cause and create a new Task; do not repeat work unless its retry policy explicitly allows it."
                 ))
                 "worker_error" -> add(PeeLinkRecoveryAdvice(
                     event.taskId, PeeLinkRecoveryKind.WORKER_ERROR,
