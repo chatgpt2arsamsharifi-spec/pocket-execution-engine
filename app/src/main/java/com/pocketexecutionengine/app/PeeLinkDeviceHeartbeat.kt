@@ -39,7 +39,7 @@ data class PeeLinkDeviceHeartbeat(
         val DEFAULT_ONLINE_WINDOW: Duration = Duration.ofMinutes(30)
         const val MAX_CLOCK_SKEW_SECONDS = 5 * 60L
         private val DEVICE_ID = Regex("[A-Za-z0-9._:-]{8,128}")
-        private val APP_STATES = setOf("idle", "working", "recovering")
+        private val APP_STATES = setOf("idle", "polling", "working", "recovering")
 
         fun create(deviceId: String, now: Instant, appState: String = "idle") =
             PeeLinkDeviceHeartbeat(deviceId, now, appState).also {
