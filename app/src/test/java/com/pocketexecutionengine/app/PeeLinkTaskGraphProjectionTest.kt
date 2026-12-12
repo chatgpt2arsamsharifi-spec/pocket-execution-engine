@@ -45,7 +45,8 @@ class PeeLinkTaskGraphProjectionTest {
             notBefore = now.plusSeconds(300)
         )
         val cyclic = task("task-cyclic-001", "task-cyclic-002")
-        val tasks = listOf(ready, waiting, blocked, scheduled, cyclic)
+        val permissionWait = task("task-permission-01")
+        val tasks = listOf(ready, waiting, blocked, scheduled, cyclic, permissionWait)
         val reports = mapOf(
             ready.taskId to PeeLinkDependencyReport(PeeLinkDependencyState.READY, emptyList(), emptyList()),
             waiting.taskId to PeeLinkDependencyReport(PeeLinkDependencyState.WAITING, listOf("task-missing-001"), emptyList()),
@@ -57,7 +58,8 @@ class PeeLinkTaskGraphProjectionTest {
             tasks,
             reports,
             cycleTaskIds = setOf(cyclic.taskId),
-            now = now
+            now = now,
+            permissionWaitTaskIds = setOf(permissionWait.taskId)
         )
         val states = snapshot.nodes.associate { it.taskId to it.state }
 
@@ -66,6 +68,7 @@ class PeeLinkTaskGraphProjectionTest {
         assertEquals(PeeLinkGraphState.BLOCKED, states[blocked.taskId])
         assertEquals(PeeLinkGraphState.SCHEDULED, states[scheduled.taskId])
         assertEquals(PeeLinkGraphState.CYCLIC, states[cyclic.taskId])
+        assertEquals(PeeLinkGraphState.PERMISSION_WAIT, states[permissionWait.taskId])
         assertEquals(listOf("task-missing-001"), snapshot.nodes.first { it.taskId == waiting.taskId }.dependencies)
     }
 
