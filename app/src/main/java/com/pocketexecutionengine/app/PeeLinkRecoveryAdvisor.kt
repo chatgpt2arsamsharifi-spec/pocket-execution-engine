@@ -121,6 +121,16 @@ object PeeLinkRecoveryAdvisor {
                     "The Task is waiting for its explicitly configured retry time.",
                     "Check retry_policy and the next retry timestamp. Let the scheduled retry occur; transport errors should resume from the cached Result."
                 ))
+                "permission_wait" -> add(PeeLinkRecoveryAdvice(
+                    event.taskId, PeeLinkRecoveryKind.PERMISSION_REQUIRED,
+                    "The Task is waiting for an explicit device-level permission.",
+                    "Review the requested operation and enable only the required device permission, then run Check now."
+                ))
+                "scheduled_wait" -> add(PeeLinkRecoveryAdvice(
+                    event.taskId, PeeLinkRecoveryKind.SCHEDULED,
+                    "The Task is waiting for its not_before time.",
+                    "Wait until the scheduled time. If overdue, check device clock, network availability, and the next WorkManager queue check."
+                ))
                 "dependency_wait" -> add(PeeLinkRecoveryAdvice(
                     event.taskId, PeeLinkRecoveryKind.DEPENDENCY_WAIT,
                     "The worker is waiting for prerequisite Results.",

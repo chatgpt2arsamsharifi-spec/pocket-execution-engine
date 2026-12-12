@@ -451,3 +451,5 @@ The Task dashboard derives read-only recovery recommendations from the bounded d
 Recommendations are deterministic and limited to 100 entries before the dashboard displays the first eight. When graph state and lifecycle history disagree, the higher-priority lifecycle signal wins; in particular, `needs_approval` and stale execution signals take precedence over ordinary dependency waiting. Stale detection uses the same 12-minute threshold as the Task health inspector.
 
 The advisor is observational only. It never reruns a Task, clears or steals a claim, changes permissions, cancels work, edits dependencies, or writes to GitHub. For an ambiguous interrupted execution, inspect workspace changes and external side effects before considering the existing one-time rerun approval flow. A stale claim is not proof that its owner is dead; verify the owner and device before manual intervention.
+
+When the graph snapshot is unavailable or stale, the advisor also uses the latest `permission_wait` and `scheduled_wait` activity events as fallback signals. This preserves actionable guidance without requiring a successful graph refresh.

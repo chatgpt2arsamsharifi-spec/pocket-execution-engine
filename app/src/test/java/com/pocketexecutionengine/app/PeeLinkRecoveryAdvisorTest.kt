@@ -72,6 +72,23 @@ class PeeLinkRecoveryAdvisorTest {
     }
 
     @Test
+    fun permissionAndScheduledActivityRemainVisibleWithoutGraphSnapshot() {
+        val result = PeeLinkRecoveryAdvisor.analyze(
+            null,
+            listOf(
+                event("task-perm-00001", "permission_wait"),
+                event("task-sched-00001", "scheduled_wait")
+            ),
+            now
+        ).associateBy { it.taskId }
+
+        assertEquals(PeeLinkRecoveryKind.PERMISSION_REQUIRED, result["task-perm-00001"]?.kind)
+        assertEquals(PeeLinkRecoveryKind.SCHEDULED, result["task-sched-00001"]?.kind)
+        assertTrue(result["task-perm-00001"]!!.nextStep.isNotBlank())
+        assertTrue(result["task-sched-00001"]!!.nextStep.isNotBlank())
+    }
+
+    @Test
     fun urgentSignalWinsWhenGraphAndActivityDisagree() {
         val graph = PeeLinkTaskGraphSnapshot(now, 1, 0,
             listOf(node("task-approval-001", PeeLinkGraphState.BLOCKED)))
