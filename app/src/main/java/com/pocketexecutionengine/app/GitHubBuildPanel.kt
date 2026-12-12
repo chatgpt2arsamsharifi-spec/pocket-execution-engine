@@ -987,6 +987,25 @@ fun GitHubBuildPanel(
                                     action.detail?.let {
                                         Text(it, style = MaterialTheme.typography.bodySmall)
                                     }
+                                    if (action.status == PeeLinkRecoveryActionStatus.PENDING_CONFIRMATION) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    selectedRecoveryActionId = action.actionId
+                                                    showRerunApprovalConfirmation = true
+                                                }
+                                            ) { Text("Review and confirm") }
+                                            TextButton(
+                                                onClick = {
+                                                    recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                                                        action.actionId,
+                                                        PeeLinkRecoveryActionStatus.CANCELLED,
+                                                        detail = "Owner cancelled queued request from action history"
+                                                    )
+                                                }
+                                            ) { Text("Cancel request") }
+                                        }
+                                    }
                                     if (action.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
                                         Text(
                                             "Inspect bridge/v1/control/${action.taskId}.json before requesting another approval.",
