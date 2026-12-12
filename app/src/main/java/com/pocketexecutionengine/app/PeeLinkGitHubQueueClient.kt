@@ -369,8 +369,14 @@ class PeeLinkGitHubQueueClient(
      * execution outcome is ambiguous. A consumed approval may be replaced;
      * pending approvals and cancellation markers may not be overwritten.
      */
-    fun createRerunApproval(taskId: String): String {
+    fun createRerunApproval(
+        taskId: String,
+        approvalId: String = java.util.UUID.randomUUID().toString()
+    ): String {
         validateTaskId(taskId)
+        require(approvalId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Invalid rerun approval ID"
+        }
         val taskFile = readFile("bridge/v1/inbox/$taskId.json")
             ?: throw IllegalStateException("Task is missing from the configured inbox")
         val task = PeeLinkTask.fromJson(JSONObject(decodeContent(taskFile)))
@@ -412,7 +418,6 @@ class PeeLinkGitHubQueueClient(
             existingSha = existing.optString("sha").takeIf { it.isNotBlank() && it != "null" }
                 ?: throw IllegalStateException("Consumed approval has no Git blob SHA")
         }
-        val approvalId = java.util.UUID.randomUUID().toString()
         val marker = JSONObject()
             .put("protocol_version", PeeLinkTask.CURRENT_VERSION)
             .put("task_id", taskId)
@@ -436,8 +441,14 @@ class PeeLinkGitHubQueueClient(
      * performing any write. A 404 is the only evidence classified as absent;
      * malformed content and transport failures are propagated as inconclusive.
      */
-    fun inspectRerunApproval(taskId: String): PeeLinkRerunApprovalInspection {
+    fun inspectRerunApproval(
+        taskId: String,
+        expectedApprovalId: String
+    ): PeeLinkRerunApprovalInspection {
         validateTaskId(taskId)
+        require(expectedApprovalId.matches(Regex("[A-Za-z0-9._:-]{8,128}"))) {
+            "Invalid expected rerun approval ID"
+        }
         val file = readFile("bridge/v1/control/$taskId.json")
             ?: return PeeLinkRerunApprovalInspection(PeeLinkRerunApprovalRemoteState.NOT_FOUND)
         val marker = JSONObject(decodeContent(file))
@@ -452,11 +463,21 @@ class PeeLinkGitHubQueueClient(
             "Rerun approval ID is malformed"
         }
         Instant.parse(marker.getString("approved_at"))
-        val state = when (marker.optString("action")) {
-            "approve_rerun" -> PeeLinkRerunApprovalRemoteState.PENDING
+        val action = marker.optString("action")
+        val state = when (action) {
+            "approve_rerun" -> {
+                require(approvalId == expectedApprovalId) {
+                    "A different pending approval marker exists; reconciliation remains inconclusive"
+                }
+                PeeLinkRerunApprovalRemoteState.PENDING
+            }
             "approval_consumed" -> {
                 Instant.parse(marker.getString("consumed_at"))
-                PeeLinkRerunApprovalRemoteState.CONSUMED
+                if (approvalId == expectedApprovalId) {
+                    PeeLinkRerunApprovalRemoteState.CONSUMED
+                } else {
+                    PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED
+                }
             }
             else -> throw IllegalArgumentException("Control marker is not a recognized rerun approval")
         }

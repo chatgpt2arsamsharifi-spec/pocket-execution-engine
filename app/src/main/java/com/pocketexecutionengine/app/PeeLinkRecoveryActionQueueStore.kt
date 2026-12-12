@@ -9,7 +9,8 @@ import java.util.UUID
 enum class PeeLinkRerunApprovalRemoteState {
     NOT_FOUND,
     PENDING,
-    CONSUMED
+    CONSUMED,
+    PREVIOUS_CONSUMED
 }
 
 data class PeeLinkRerunApprovalInspection(
@@ -119,7 +120,8 @@ object PeeLinkRecoveryActionQueueLedger {
             "Only actions needing reconciliation can be reconciled"
         }
         val status = when (inspection.state) {
-            PeeLinkRerunApprovalRemoteState.NOT_FOUND ->
+            PeeLinkRerunApprovalRemoteState.NOT_FOUND,
+            PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED ->
                 PeeLinkRecoveryActionStatus.RECONCILED_NOT_FOUND
             PeeLinkRerunApprovalRemoteState.PENDING,
             PeeLinkRerunApprovalRemoteState.CONSUMED ->
@@ -128,6 +130,8 @@ object PeeLinkRecoveryActionQueueLedger {
         val detail = when (inspection.state) {
             PeeLinkRerunApprovalRemoteState.NOT_FOUND ->
                 "Verified on GitHub: no control marker exists; no approval was found"
+            PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED ->
+                "Verified on GitHub: only an older consumed approval exists; this action ID was not submitted"
             PeeLinkRerunApprovalRemoteState.PENDING ->
                 "Verified on GitHub: one-time rerun approval marker exists"
             PeeLinkRerunApprovalRemoteState.CONSUMED ->

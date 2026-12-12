@@ -62,7 +62,7 @@ class PeeLinkRecoveryReconciliationTest {
 
     @Test
     fun recognizesPendingApprovalMarkerAndReturnsBlobSha() {
-        val inspected = client(content(marker())).inspectRerunApproval(taskId)
+        val inspected = client(content(marker())).inspectRerunApproval(taskId, "approval-00000001")
         assertEquals(PeeLinkRerunApprovalRemoteState.PENDING, inspected.state)
         assertEquals(validSha, inspected.markerSha)
     }
@@ -86,6 +86,22 @@ class PeeLinkRecoveryReconciliationTest {
         assertThrows(Exception::class.java) { client(malformed).inspectRerunApproval(taskId) }
         assertThrows(IllegalArgumentException::class.java) {
             client(content(marker(id = "task-reconcile-0002"))).inspectRerunApproval(taskId)
+        }
+    }
+
+    @Test
+    fun recognizesOlderConsumedMarkerAsNotSubmittedForThisAction() {
+        val older = marker(action = "approval_consumed").put("approval_id", "older-approval-0001")
+        val inspected = client(content(older)).inspectRerunApproval(taskId, "approval-00000001")
+        assertEquals(PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED, inspected.state)
+        assertEquals(validSha, inspected.markerSha)
+    }
+
+    @Test
+    fun doesNotAcceptAnotherPendingApprovalAsThisAction() {
+        val other = marker().put("approval_id", "other-approval-0001")
+        assertThrows(IllegalArgumentException::class.java) {
+            client(content(other)).inspectRerunApproval(taskId, "approval-00000001")
         }
     }
 

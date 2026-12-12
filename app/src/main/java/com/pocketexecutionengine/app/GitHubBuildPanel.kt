@@ -241,7 +241,7 @@ fun GitHubBuildPanel(
                                                     android.content.Context.MODE_PRIVATE
                                                 )
                                             )
-                                        ).createRerunApproval(taskId)
+                                        ).createRerunApproval(taskId, queuedAction!!.actionId)
                                     }
                                     recoveryActionQueue = withContext(Dispatchers.IO) {
                                         PeeLinkRecoveryActionQueueStore(context).transition(
@@ -1058,7 +1058,7 @@ fun GitHubBuildPanel(
                                                                             android.content.Context.MODE_PRIVATE
                                                                         )
                                                                     )
-                                                                ).inspectRerunApproval(action.taskId)
+                                                                ).inspectRerunApproval(action.taskId, action.actionId)
                                                             }
                                                             recoveryActionQueue = withContext(Dispatchers.IO) {
                                                                 PeeLinkRecoveryActionQueueStore(context).reconcile(
@@ -1071,7 +1071,9 @@ fun GitHubBuildPanel(
                                                                 PeeLinkRerunApprovalRemoteState.PENDING ->
                                                                     "GitHub verified that the one-time approval marker exists. No new approval was submitted."
                                                                 PeeLinkRerunApprovalRemoteState.CONSUMED ->
-                                                                    "GitHub verified that the one-time approval marker was consumed. No new approval was submitted."
+                                                                    "GitHub verified that this action's one-time approval marker was consumed. No new approval was submitted."
+                                                                PeeLinkRerunApprovalRemoteState.PREVIOUS_CONSUMED ->
+                                                                    "GitHub found only an older consumed approval marker. This action's approval was not submitted; a new request still requires explicit confirmation."
                                                             }
                                                             onStatus(buildStatus)
                                                         } catch (cancelled: CancellationException) {
