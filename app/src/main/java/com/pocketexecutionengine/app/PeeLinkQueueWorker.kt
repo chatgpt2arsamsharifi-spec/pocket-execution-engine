@@ -421,10 +421,19 @@ class PeeLinkQueueWorker(
             val allDiscoveredTasks = inboxTasks.filter { task ->
                 isSupportedTask(task, allowRemoteWorkspaceOperations, allowRemotePython, allowInputDownloads)
             }
+            val remoteHeartbeatCache = mutableMapOf<String, PeeLinkDeviceHeartbeat?>()
             val recordRemoteClaimStatus: (PeeLinkTask) -> Unit = { task ->
                 val claim = queue.inspectClaim(task.taskId, task.idempotencyKey)
                 val remoteResult = queue.readResult(task.taskId)
-                val heartbeat = claim?.let { queue.readDeviceHeartbeat(it.claimedBy) }
+                val heartbeat = claim?.let { remoteClaim ->
+                    if (remoteHeartbeatCache.containsKey(remoteClaim.claimedBy)) {
+                        remoteHeartbeatCache[remoteClaim.claimedBy]
+                    } else {
+                        runCatching { queue.readDeviceHeartbeat(remoteClaim.claimedBy) }
+                            .getOrNull()
+                            .also { remoteHeartbeatCache[remoteClaim.claimedBy] = it }
+                    }
+                }
                 val resolution = PeeLinkRemoteClaimRecovery.resolve(
                     claim, remoteResult, now, deviceId, heartbeat
                 )
