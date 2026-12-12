@@ -630,6 +630,47 @@ fun GitHubBuildPanel(
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val stalledTasks = PeeLinkTaskHealthInspector.findPotentiallyStalled(
+                        queueActivity,
+                        dashboardClock
+                    )
+                    if (stalledTasks.isNotEmpty()) {
+                        Text(
+                            "Potentially stalled Tasks",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            "No new local lifecycle event for at least ${PeeLinkTaskHealthInspector.DEFAULT_STALE_AFTER.toMinutes()} minutes. This is a review signal, not proof of failure; no automatic rerun is performed.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        stalledTasks.take(10).forEach { candidate ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(candidate.taskId, style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            "${candidate.lastKnownStatus.uppercase()} · ${candidate.ageSeconds / 60} min without an update",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedGraphTaskId = candidate.taskId.takeIf { id ->
+                                                taskGraph?.nodes?.any { it.taskId == id } == true
+                                            }
+                                            resultTaskId = candidate.taskId
+                                            fetchedResult = null
+                                            artifactDownloadStatus = ""
+                                        }
+                                    ) { Text("Inspect Result") }
+                                }
+                            }
+                        }
+                    }
                     if (queueActivity.isNotEmpty()) {
                         Text("Recent Task lifecycle events", style = MaterialTheme.typography.labelLarge)
                         LazyColumn(
