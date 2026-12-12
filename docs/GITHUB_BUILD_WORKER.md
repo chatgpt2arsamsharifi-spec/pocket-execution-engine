@@ -443,3 +443,11 @@ ownership metadata.
 
 
 - The Task dashboard can copy a versioned, privacy-preserving diagnostics JSON report to the clipboard. It includes bounded graph metadata, state counts, dependency IDs, and up to 50 recent lifecycle timestamps. It deliberately excludes Task source, input contents, Result payloads, activity detail strings, credentials, local paths, and artifact bytes. The report is intended for manual sharing and does not upload data automatically.
+
+## Deterministic recovery guidance
+
+The Task dashboard derives read-only recovery recommendations from the bounded dependency graph and latest local lifecycle events. It can identify dependency cycles, blocked or pending prerequisites, permission waits, scheduled Tasks, interrupted executions requiring approval, stale claims/executions, invalid Tasks, failed Results, retry waits, worker errors, and queued work.
+
+Recommendations are deterministic and limited to 100 entries before the dashboard displays the first eight. When graph state and lifecycle history disagree, the higher-priority lifecycle signal wins; in particular, `needs_approval` and stale execution signals take precedence over ordinary dependency waiting. Stale detection uses the same 12-minute threshold as the Task health inspector.
+
+The advisor is observational only. It never reruns a Task, clears or steals a claim, changes permissions, cancels work, edits dependencies, or writes to GitHub. For an ambiguous interrupted execution, inspect workspace changes and external side effects before considering the existing one-time rerun approval flow. A stale claim is not proof that its owner is dead; verify the owner and device before manual intervention.
