@@ -927,6 +927,84 @@ fun GitHubBuildPanel(
                         }
                     }
 
+                    Text("Recovery Action Queue", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Actions are stored locally. Only an explicit confirmation submits a GitHub approval. An uncertain network result is marked for reconciliation and must not be blindly repeated.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = recoveryActionQueueSearch,
+                        onValueChange = { recoveryActionQueueSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search action history") },
+                        placeholder = { Text("Task ID, action ID, or status") }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PeeLinkRecoveryActionQueueFilter.values().forEach { filter ->
+                            val count = PeeLinkRecoveryActionQueueLedger.filter(
+                                recoveryActionQueue, filter
+                            ).size
+                            FilterChip(
+                                selected = recoveryActionQueueFilter == filter,
+                                onClick = { recoveryActionQueueFilter = filter },
+                                label = { Text("${filter.label} · $count") }
+                            )
+                        }
+                    }
+                    val visibleRecoveryActions = PeeLinkRecoveryActionQueueLedger.filter(
+                        recoveryActionQueue, recoveryActionQueueFilter, recoveryActionQueueSearch
+                    )
+                    if (visibleRecoveryActions.isEmpty()) {
+                        Text("No recovery actions match this filter.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        visibleRecoveryActions.take(10).forEach { action ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        "${action.action.name.replace('_', ' ')} · ${action.taskId}",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(
+                                        action.status.label,
+                                        color = when (action.status) {
+                                            PeeLinkRecoveryActionStatus.APPROVED -> MaterialTheme.colorScheme.primary
+                                            PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    Text(
+                                        "Updated: ${action.updatedAt}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    action.detail?.let {
+                                        Text(it, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (action.status == PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN) {
+                                        Text(
+                                            "Inspect bridge/v1/control/${action.taskId}.json before requesting another approval.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (visibleRecoveryActions.size > 10) {
+                            Text(
+                                "Showing 10 of ${visibleRecoveryActions.size} actions. Refine the search to narrow history.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
                     if (recoveryActionAudit.isNotEmpty()) {
                         Text("Recent recovery actions", style = MaterialTheme.typography.labelLarge)
                         recoveryActionAudit.take(8).forEach { entry ->
