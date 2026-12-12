@@ -466,3 +466,10 @@ After GitHub accepts a one-time rerun approval marker, PEE attempts to record it
 ## Recovery Control Center
 
 The dashboard projects deterministic recovery advice into a local Recovery Control Center. It summarizes total, unreviewed, and urgent signals; supports case-insensitive search across Task IDs, issue labels, and guidance; and filters all, unreviewed, reviewed, or urgent recommendations. The list is bounded to the first 20 matching recommendations in the UI, with a prompt to refine search when more remain. Review acknowledgements are informational only: marking a signal reviewed does not resolve the underlying condition, change Task/Result/claim state, grant permission, cancel work, or trigger execution. The center is a local read-only projection over the existing graph and lifecycle stores.
+
+
+## Recovery Action Queue
+
+The local Recovery Action Queue stores bounded, device-local records for owner-requested recovery actions. A one-time rerun approval first creates a `PENDING_CONFIRMATION` entry; only the explicit confirmation dialog submits the GitHub control marker. Successful GitHub acceptance transitions the entry to `APPROVED`, and cancelling the dialog records `CANCELLED`. If submission throws or its outcome cannot be confirmed, the entry becomes `OUTCOME_UNKNOWN` (shown as Needs reconciliation). Because GitHub content writes are not blindly retried, an uncertain entry must be checked against `bridge/v1/control/{task_id}.json` before another approval is requested.
+
+The queue retains at most 100 records and supports local search plus All, Pending, Approved, Cancelled, and Needs reconciliation filters. It stores only action identity, Task ID, action kind, status, timestamps, and a short diagnostic note; it does not store credentials, Task source, Result contents, or workspace paths. This is a local audit/coordination view, not a remote source of truth. No action runs automatically, and a queued request is not an approval until the owner confirms it and GitHub accepts the marker.
