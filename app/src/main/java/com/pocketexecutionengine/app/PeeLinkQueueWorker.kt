@@ -421,6 +421,18 @@ class PeeLinkQueueWorker(
                     )
                 } else report
             }
+            // Dashboard persistence is observational only: a local UI-storage
+            // failure must never prevent queue processing or Task execution.
+            runCatching {
+                PeeLinkTaskGraphStore(applicationContext).save(
+                    PeeLinkTaskGraphProjection.create(
+                        tasks = inboxTasks,
+                        dependencyReports = dependencyReports,
+                        cycleTaskIds = dependencyCycleTaskIds,
+                        now = now
+                    )
+                )
+            }
             dueCandidates.filter { dependencyReports[it.taskId]?.state == PeeLinkDependencyState.WAITING }
                 .forEach { task ->
                     val report = dependencyReports.getValue(task.taskId)
