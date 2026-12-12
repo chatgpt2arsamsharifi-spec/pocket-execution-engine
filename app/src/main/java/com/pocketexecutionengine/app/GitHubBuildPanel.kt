@@ -242,6 +242,13 @@ fun GitHubBuildPanel(
                                             )
                                         ).createRerunApproval(taskId)
                                     }
+                                    recoveryActionQueue = withContext(Dispatchers.IO) {
+                                        PeeLinkRecoveryActionQueueStore(context).transition(
+                                            queuedAction!!.actionId,
+                                            PeeLinkRecoveryActionStatus.APPROVED,
+                                            detail = "GitHub accepted the one-time approval marker"
+                                        )
+                                    }
                                     val auditWarning = runCatching {
                                         recoveryActionAudit = withContext(Dispatchers.IO) {
                                             PeeLinkRecoveryActionAuditStore(context)
@@ -251,6 +258,7 @@ fun GitHubBuildPanel(
                                         " Local audit could not be saved: ${it.message ?: it::class.java.simpleName}."
                                     }.orEmpty()
                                     showRerunApprovalConfirmation = false
+                                    selectedRecoveryActionId = null
                                     if (bridgeEnabled) {
                                         PeeLinkQueueScheduler.checkNow(context)
                                         buildStatus = "One-time rerun approval recorded ($approvalId). PEE will consume it on the next queue check.$auditWarning"
