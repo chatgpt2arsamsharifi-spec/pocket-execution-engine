@@ -581,10 +581,20 @@ fun GitHubBuildPanel(
                                     Text("Declared priority: ${selected.priority}")
                                     Text("Effective priority: ${selected.effectivePriority}")
                                     Text("Not before: ${selected.notBefore ?: "Not scheduled"}")
-                                    Text(
-                                        "Dependencies: " +
-                                            (selected.dependencies.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "None")
-                                    )
+                                    Text("Dependency edges", style = MaterialTheme.typography.labelMedium)
+                                    if (selected.dependencies.isEmpty()) {
+                                        Text("No prerequisites.", style = MaterialTheme.typography.bodySmall)
+                                    } else {
+                                        selected.dependencies.forEach { dependencyId ->
+                                            val dependencyNode = graph.nodes.firstOrNull {
+                                                it.taskId == dependencyId
+                                            }
+                                            Text(
+                                                "$dependencyId → ${dependencyNode?.state?.wireValue ?: "outside local snapshot"}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
                                     Text("Recent transitions", style = MaterialTheme.typography.labelMedium)
                                     val taskEvents = queueActivity.filter { it.taskId == selected.taskId }.take(8)
                                     if (taskEvents.isEmpty()) {
