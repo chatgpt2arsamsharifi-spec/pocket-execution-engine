@@ -266,6 +266,20 @@ fun GitHubBuildPanel(
                                         buildStatus = "One-time rerun approval recorded ($approvalId). Enable PEE Link queue to process it.$auditWarning"
                                     }
                                     onStatus(buildStatus)
+                                } catch (cancelled: CancellationException) {
+                                    val actionId = queuedAction?.actionId
+                                    if (actionId != null) {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                PeeLinkRecoveryActionQueueStore(context).transition(
+                                                    actionId,
+                                                    PeeLinkRecoveryActionStatus.OUTCOME_UNKNOWN,
+                                                    detail = "Approval submission was cancelled; inspect the GitHub control marker"
+                                                )
+                                            }
+                                        }
+                                    }
+                                    throw cancelled
                                 } catch (error: Exception) {
                                     val actionId = queuedAction?.actionId
                                     if (actionId != null) {
