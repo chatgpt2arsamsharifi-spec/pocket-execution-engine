@@ -523,7 +523,7 @@ fun GitHubBuildPanel(
                         Text("Task dependency dashboard", style = MaterialTheme.typography.labelLarge)
                         Text(
                             "${graph.totalTaskCount} Tasks · $readyCount ready · $waitingCount waiting · " +
-                                "$blockedCount blocked/cyclic · $scheduledCount scheduled",
+                                "$blockedCount blocked/cyclic · $scheduledCount scheduled (counts for visible nodes)",
                             style = MaterialTheme.typography.bodySmall
                         )
                         if (graph.omittedTaskCount > 0) {
