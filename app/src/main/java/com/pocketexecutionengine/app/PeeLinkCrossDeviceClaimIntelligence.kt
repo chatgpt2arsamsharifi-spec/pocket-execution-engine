@@ -55,6 +55,9 @@ object PeeLinkCrossDeviceClaimIntelligence {
         }
 
         val owner = claim?.claimedBy
+        require(heartbeat == null || heartbeat.deviceId == owner) {
+            "Heartbeat device ID does not match the observed claim owner"
+        }
         val age = claim?.claimedAt?.let {
             Duration.between(it, now).seconds.coerceAtLeast(0) / 60
         }
