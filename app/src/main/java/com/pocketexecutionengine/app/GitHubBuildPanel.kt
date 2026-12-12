@@ -292,7 +292,16 @@ fun GitHubBuildPanel(
             dismissButton = {
                 TextButton(
                     enabled = !approvingRerun,
-                    onClick = { showRerunApprovalConfirmation = false }
+                    onClick = {
+                        selectedRecoveryActionId?.let { actionId ->
+                            recoveryActionQueue = PeeLinkRecoveryActionQueueStore(context).transition(
+                                actionId, PeeLinkRecoveryActionStatus.CANCELLED,
+                                detail = "Owner cancelled before submitting approval"
+                            )
+                        }
+                        selectedRecoveryActionId = null
+                        showRerunApprovalConfirmation = false
+                    }
                 ) { Text("Cancel") }
             }
         )
