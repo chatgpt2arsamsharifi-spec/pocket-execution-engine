@@ -708,6 +708,47 @@ fun GitHubBuildPanel(
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val recoveryAdvice = PeeLinkRecoveryAdvisor.analyze(
+                        taskGraph,
+                        queueActivity,
+                        dashboardClock
+                    )
+                    if (recoveryAdvice.isNotEmpty()) {
+                        Text("Recovery guidance", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Recommendations are observational. PEE will not rerun, cancel, or modify a Task automatically.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        recoveryAdvice.take(8).forEach { advice ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        "${advice.taskId} · ${advice.kind.label}",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Text(advice.reason, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "Next step: ${advice.nextStep}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            selectedGraphTaskId = advice.taskId.takeIf { id ->
+                                                taskGraph?.nodes?.any { it.taskId == id } == true
+                                            }
+                                            resultTaskId = advice.taskId
+                                            fetchedResult = null
+                                            artifactDownloadStatus = ""
+                                        }
+                                    ) { Text("Inspect Task") }
+                                }
+                            }
+                        }
+                    }
+
                     val stalledTasks = PeeLinkTaskHealthInspector.findPotentiallyStalled(
                         queueActivity,
                         dashboardClock
