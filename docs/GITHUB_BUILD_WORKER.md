@@ -461,3 +461,8 @@ Recovery cards can be marked as reviewed on this device. Acknowledgements are ke
 ## Recovery action audit trail
 
 After GitHub accepts a one-time rerun approval marker, PEE attempts to record it in a device-local audit ledger. If local audit persistence fails, the UI still reports the remote approval as successful and separately warns that its local audit entry could not be saved. Each entry contains the Task ID, action kind, approval ID, and local timestamp. The ledger retains the 100 newest unique approval IDs and is displayed in the Task dashboard. It does not store tokens, Task source, Result payloads, or workspace paths, and is not uploaded or included in privacy-safe diagnostics. A failed GitHub approval request does not create an audit entry.
+
+
+## Recovery Control Center
+
+The dashboard projects deterministic recovery advice into a local Recovery Control Center. It summarizes total, unreviewed, and urgent signals; supports case-insensitive search across Task IDs, issue labels, and guidance; and filters all, unreviewed, reviewed, or urgent recommendations. The list is bounded to the first 20 matching recommendations in the UI, with a prompt to refine search when more remain. Review acknowledgements are informational only: marking a signal reviewed does not resolve the underlying condition, change Task/Result/claim state, grant permission, cancel work, or trigger execution. The center is a local read-only projection over the existing graph and lifecycle stores.

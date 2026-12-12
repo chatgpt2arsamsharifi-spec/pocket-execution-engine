@@ -88,6 +88,8 @@ fun GitHubBuildPanel(
     var queueActivity by remember { mutableStateOf<List<PeeLinkQueueActivity>>(emptyList()) }
     var recoveryReviews by remember { mutableStateOf<List<PeeLinkRecoveryReview>>(emptyList()) }
     var recoveryActionAudit by remember { mutableStateOf<List<PeeLinkRecoveryActionAuditEntry>>(emptyList()) }
+    var recoveryCenterFilter by remember { mutableStateOf(PeeLinkRecoveryCenterFilter.ALL) }
+    var recoveryCenterSearch by remember { mutableStateOf("") }
     var taskGraph by remember { mutableStateOf<PeeLinkTaskGraphSnapshot?>(null) }
     var selectedGraphTaskId by remember { mutableStateOf<String?>(null) }
     var graphSearchQuery by remember { mutableStateOf("") }
@@ -727,13 +729,91 @@ fun GitHubBuildPanel(
                         queueActivity,
                         dashboardClock
                     )
-                    if (recoveryAdvice.isNotEmpty()) {
-                        Text("Recovery guidance", style = MaterialTheme.typography.labelLarge)
+                    val recoverySummary = PeeLinkRecoveryCenter.summary(recoveryAdvice, recoveryReviews)
+                    val visibleRecoveryAdvice = PeeLinkRecoveryCenter.filter(
+                        recoveryAdvice,
+                        recoveryReviews,
+                        recoveryCenterSearch,
+                        recoveryCenterFilter
+                    )
+                    Text("Recovery Control Center", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Review signals, inspect affected Tasks, and track acknowledgements. Marking an item reviewed does not resolve it or change execution state.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Card(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(recoverySummary.total.toString(), style = MaterialTheme.typography.titleLarge)
+                                Text("Total", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Card(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(
+                                    recoverySummary.unreviewed.toString(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text("New", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Card(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(recoverySummary.reviewed.toString(), style = MaterialTheme.typography.titleLarge)
+                                Text("Reviewed", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Card(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(recoverySummary.urgent.toString(), style = MaterialTheme.typography.titleLarge)
+                                Text("Urgent", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = recoveryCenterSearch,
+                        onValueChange = { recoveryCenterSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search recovery signals") },
+                        placeholder = { Text("Task ID, issue type, or guidance") }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PeeLinkRecoveryCenterFilter.values().forEach { filter ->
+                            FilterChip(
+                                selected = recoveryCenterFilter == filter,
+                                onClick = { recoveryCenterFilter = filter },
+                                label = {
+                                    Text(
+                                        when (filter) {
+                                            PeeLinkRecoveryCenterFilter.ALL -> "All ${recoverySummary.total}"
+                                            PeeLinkRecoveryCenterFilter.UNREVIEWED -> "Unreviewed ${recoverySummary.unreviewed}"
+                                            PeeLinkRecoveryCenterFilter.REVIEWED -> "Reviewed ${recoverySummary.reviewed}"
+                                            PeeLinkRecoveryCenterFilter.URGENT -> "Urgent ${recoverySummary.urgent}"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    if (visibleRecoveryAdvice.isEmpty()) {
                         Text(
-                            "Recommendations are observational. PEE will not rerun, cancel, or modify a Task automatically.",
+                            if (recoveryAdvice.isEmpty()) {
+                                "No recovery signals are currently recorded."
+                            } else {
+                                "No recovery signals match this search and filter."
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
-                        recoveryAdvice.take(8).forEach { advice ->
+                    } else {
+                        visibleRecoveryAdvice.take(20).forEach { advice ->
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -762,6 +842,12 @@ fun GitHubBuildPanel(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
+                                    } else {
+                                        Text(
+                                            "Not reviewed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
@@ -773,18 +859,24 @@ fun GitHubBuildPanel(
                                             Text(if (reviewed) "Update review" else "Mark reviewed")
                                         }
                                         OutlinedButton(
-                                        onClick = {
-                                            selectedGraphTaskId = advice.taskId.takeIf { id ->
-                                                taskGraph?.nodes?.any { it.taskId == id } == true
+                                            onClick = {
+                                                selectedGraphTaskId = advice.taskId.takeIf { id ->
+                                                    taskGraph?.nodes?.any { it.taskId == id } == true
+                                                }
+                                                resultTaskId = advice.taskId
+                                                fetchedResult = null
+                                                artifactDownloadStatus = ""
                                             }
-                                            resultTaskId = advice.taskId
-                                            fetchedResult = null
-                                            artifactDownloadStatus = ""
-                                        }
                                         ) { Text("Inspect Task") }
                                     }
                                 }
                             }
+                        }
+                        if (visibleRecoveryAdvice.size > 20) {
+                            Text(
+                                "Showing 20 of ${visibleRecoveryAdvice.size} matching signals. Refine the search to narrow the list.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
 
